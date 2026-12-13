@@ -36,7 +36,7 @@ export function streamNames(symbols: string[]): string[] {
 }
 
 export interface StreamHandlers {
-  onBook: (symbol: string, bid: number, ask: number, eventTime: number) => void;
+  onBook: (symbol: string, bid: number, ask: number, eventTime: number, bidQty: number, askQty: number) => void;
   onKline: (symbol: string, interval: Timeframe, candle: Candle, closed: boolean, eventTime: number) => void;
   onStatus: (mode: 'push' | 'down') => void;
 }
@@ -88,7 +88,7 @@ export function startPublicStream(handlers: StreamHandlers): PublicStream {
         const bid = Number(data.b);
         const ask = Number(data.a);
         const symbol = String(data.s || '');
-        if (symbol && bid > 0 && ask > 0) handlers.onBook(symbol, bid, ask, eventTime);
+        if (symbol && bid > 0 && ask > 0) handlers.onBook(symbol, bid, ask, eventTime, Number(data.B) || 0, Number(data.A) || 0);
       } else if (event === 'kline') {
         const k = data.k as Record<string, unknown> | undefined;
         if (!k) return;

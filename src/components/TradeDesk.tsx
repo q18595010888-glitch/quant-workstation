@@ -1,3 +1,4 @@
+import { ledgerStats } from '../engine/paper';
 import { useState } from 'react';
 import { bj, fmtSigned } from '../engine/format';
 import { flatten, setDesk, setMode, strategies } from '../state/store';
@@ -7,7 +8,7 @@ import { useApp } from './ui';
 export function TradeDesk() {
   const app = useApp();
   const [logFilter, setLogFilter] = useState<string[]>(['SCAN', 'SIGNAL', 'RISK', 'ORDER']);
-  const [tab, setTab] = useState<'flow' | 'open' | 'fills'>('flow');
+  const [tab, setTab] = useState<'flow' | 'open' | 'fills' | 'ledger'>('ledger');
   const [confirm, setConfirm] = useState(false);
   const signals = app.logs.filter((l) => l.tag === 'SIGNAL').length;
   const blocked = app.audit.filter((a) => a.result === '拦截').length;
@@ -20,7 +21,7 @@ export function TradeDesk() {
       <div className="pagehead">
         <div>
           <h2>交易台</h2>
-          <p>这里只处理模拟账本。实盘在顶栏单独打开，当前不能下单。</p>
+          <p>双向持仓 · 全仓共享权益 · 未模拟强平 · 自动信号等待新盘口</p>
         </div>
         <div style={{ flex: 1 }} />
         <button className="btn" onClick={() => setDesk('live')}>查看实盘状态</button>
@@ -78,12 +79,23 @@ export function TradeDesk() {
               </div>
               <div className="card" style={{ overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
                 <div className="tabs">
-                  {([['flow', '订单流水'], ['open', '当前委托'], ['fills', '成交记录']] as const).map(([id, label]) => (
+                  {([['ledger', '策略对账'], ['flow', '订单流水'], ['open', '当前委托'], ['fills', '成交记录']] as const).map(([id, label]) => (
                     <button key={id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{label}</button>
                   ))}
                 </div>
                 <div className="tablewrap">
-                  <table>
+                  {tab === 'ledger' ? <>
+                    <p className="dim" style={{ padding: '6px 12px' }}>最近 400 笔平仓及减仓 · 单位 USDT · 回撤按各策略已实现净盈亏计算</p>
+                    <table>
+                      <thead><tr><th>策略</th><th>笔数</th><th>净盈亏</th><th>手续费</th><th>资金费</th><th>最大回撤</th></tr></thead>
+                      <tbody>{[...ledgerStats(app.account.trades)].map(([id, v]) => (
+                        <tr key={id}><td>{id === 'manual' ? '手动' : strategies().find(s => s.id === id)?.name ?? id}</td>
+                          <td>{v.count}</td><td className={v.net >= 0 ? 'up' : 'down'}>{fmtSigned(v.net, 2)}</td>
+                          <td>{v.fees.toFixed(2)}</td><td>{fmtSigned(v.funding, 2)}</td><td>{v.drawdown.toFixed(2)}</td></tr>
+                      ))}</tbody>
+                    </table>
+                    {!app.account.trades.some(t => !t.example) && <div className="empty">平仓或减仓后显示分策略账本</div>}
+                  </> : <table>
                     <thead><tr><th>时间</th><th>合约</th><th>动作</th><th>状态</th><th>委托价</th><th>成交价</th><th>说明</th></tr></thead>
                     <tbody>
                       {(tab === 'open' ? orders.filter((o) => o.status === 'open') : tab === 'fills' ? orders.filter((o) => o.status === 'filled' || o.status === 'partial') : orders).slice(0, 20).map((o) => (
@@ -99,7 +111,7 @@ export function TradeDesk() {
                       ))}
                       {orders.length === 0 ? <tr><td colSpan={7} className="empty">还没有模拟订单。</td></tr> : null}
                     </tbody>
-                  </table>
+                  </table>}
                 </div>
               </div>
             </div>

@@ -3,6 +3,7 @@ import { fmt, priceDigits, symbolView } from '../engine/format';
 import { quoteOrder, snapFrom } from '../engine/paper';
 import type { OrderType, Side, Timeframe } from '../engine/types';
 import {
+  accountEquity,
   candlesOf,
   changePct,
   closeSymbol,
@@ -84,7 +85,8 @@ export function ChartPage() {
         pauseNew: app.settings.pauseNew,
         corr: corrOf,
         slippage: app.settings.slippageBps / 10_000,
-        equity: app.account.wallet + app.account.positions.reduce((s, p) => s + p.margin, 0),
+        equity: accountEquity(),
+        hedgeMode: true,
         leverageMin: app.settings.leverageMin,
         leverageMax: app.settings.leverageMax,
         maxMargin: app.settings.maxMargin,
@@ -110,7 +112,7 @@ export function ChartPage() {
       return a.symbol.localeCompare(b.symbol);
     });
 
-  const pos = app.account.positions.find((p) => p.symbol === symbol);
+  const pos = app.account.positions.find((p) => p.symbol === symbol && p.side === side);
   const hlines = [
     { p: quote.fill || px, c: 'var(--acc)' },
     { p: Number(stop) || 0, c: (Number(stop) || 0) >= (quote.fill || px) ? 'var(--up)' : 'var(--down)' },
@@ -225,8 +227,8 @@ export function ChartPage() {
                         <td className="num">{fmt(lastPrice(p.symbol), 2)}</td>
                         <td className="num">{fmt(p.stop, 2)} / {fmt(p.target, 2)}</td>
                         <td className="num">{fmt(p.margin, 2)}</td>
-                        <td className={`num ${positionUpnl(p.symbol) >= 0 ? 'up' : 'down'}`}>{positionUpnl(p.symbol) >= 0 ? '+' : '−'}{fmt(Math.abs(positionUpnl(p.symbol)), 2)}</td>
-                        <td><button className="chip" onClick={(e) => { e.stopPropagation(); closeSymbol(p.symbol); }}>平仓</button></td>
+                        <td className={`num ${positionUpnl(p.symbol, p.id) >= 0 ? 'up' : 'down'}`}>{positionUpnl(p.symbol, p.id) >= 0 ? '+' : '−'}{fmt(Math.abs(positionUpnl(p.symbol, p.id)), 2)}</td>
+                        <td><button className="chip" onClick={(e) => { e.stopPropagation(); closeSymbol(p.symbol, '手动平仓', p.id); }}>平仓</button></td>
                       </tr>
                     ))}
                   </tbody>
@@ -327,7 +329,7 @@ export function ChartPage() {
             <div style={{ marginTop: 10, borderTop: '1px dashed var(--line2)', paddingTop: 9, display: 'grid', gap: 5 }} className="num">
               <div className="kv"><span className="mut">名义价值</span><span>{fmt(quote.notional, 2)} USDT</span></div>
               <div className="kv"><span className="mut">预计手续费（{quote.maker ? '挂单 0.02%' : `吃单 ${app.settings.takerFeeBps} bp`}）</span><span>{fmt(quote.fee, 2)} USDT</span></div>
-              <div className="kv"><span className="mut">止损距离 → 杠杆</span><span>{(quote.stopDistance * 100).toFixed(2)}% → {quote.leverage}x 逐仓</span></div>
+              <div className="kv"><span className="mut">止损距离 → 杠杆</span><span>{(quote.stopDistance * 100).toFixed(2)}% → {quote.leverage}x 全仓模拟</span></div>
               <div className="kv"><span className="mut">计划损失</span><span>{quote.plannedLoss.toFixed(2)} U <span className="dim">/ 权益的 0.5%</span></span></div>
             </div>
             <div style={{ marginTop: 9, display: 'flex', alignItems: 'flex-start', gap: 7, fontSize: 12, color: quote.decision.ok ? 'var(--ok)' : 'var(--warn)' }}>

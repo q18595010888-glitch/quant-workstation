@@ -24,6 +24,10 @@ function candle(i: number, o: number, h: number, l: number, c: number): Candle {
 }
 
 describe('intrabar', () => {
+  it('prices gap stops at the opening quote', () => {
+    expect(intrabarExit(candle(0, 80, 85, 75, 82), 'long', 90, 120)?.price).toBe(80);
+    expect(intrabarExit(candle(0, 125, 130, 115, 120), 'short', 110, 90)?.price).toBe(125);
+  });
   it('counts the stop when stop and target are both touched', () => {
     const bar = candle(0, 100, 130, 80, 100);
     expect(intrabarExit(bar, 'long', 90, 120)?.reason).toBe('止损');

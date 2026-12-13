@@ -8,7 +8,6 @@ import {
   type PositionColumnId,
 } from '../engine/columns';
 import { bjMidnight, fmt, priceDigits, bj } from '../engine/format';
-import { liquidationDistance, marginRatio, paperLiquidation } from '../engine/liquidation';
 import { RISK, sameDirectionCorrelated, singleTradeCap } from '../engine/risk';
 import { strategyById } from '../engine/strategies';
 import type { Position } from '../engine/types';
@@ -41,7 +40,7 @@ export function Overview() {
   const day0 = bjMidnight(app.clock);
   const realized = app.account.trades.filter((t) => t.closedAt >= day0).reduce((s, t) => s + t.pnl, 0);
   const closedToday = app.account.trades.filter((t) => t.closedAt >= day0).length;
-  const upnl = app.account.positions.reduce((s, p) => s + positionUpnl(p.symbol), 0);
+  const upnl = app.account.positions.reduce((s, p) => s + positionUpnl(p.symbol, p.id), 0);
   const margin = app.account.positions.reduce((s, p) => s + p.margin, 0);
   const planned = app.account.positions.reduce((s, p) => s + p.plannedLoss, 0);
   const maxOne = app.account.positions.reduce((m, p) => Math.max(m, p.plannedLoss), 0);
@@ -101,7 +100,7 @@ export function Overview() {
         </div>
         <div className="card pad">
           <div className="lbl">可用余额</div>
-          <Big value={app.account.wallet} />
+          <Big value={Math.max(0, equity - margin)} />
           <div className="dim" style={{ marginTop: 8, fontSize: 11.5 }}>占用保证金 {fmt(margin, 2)}</div>
         </div>
         <div className="card pad">
@@ -140,7 +139,7 @@ export function Overview() {
                 <thead>
                   <tr>
                     {columns.map((id) => (
-                      <th key={id} title={id === 'liq' ? '模拟估算：逐仓保证金被浮亏打穿时的价格。不含维持保证金，也不含强平手续费。' : undefined}>
+                      <th key={id} title={id === 'liq' ? '模拟估算：全仓模式暂不估算强平价。' : undefined}>
                         {POSITION_COLUMN_LABEL[id]}
                         {id === 'liq' ? <span className="dim"> 估</span> : null}
                       </th>
@@ -240,7 +239,7 @@ function ColumnPicker({ columns }: { columns: PositionColumnId[] }) {
               </label>
             ))}
           </div>
-          <p className="dim">强平价格按这笔逐仓保证金被浮亏打穿来估算。</p>
+          <p className="dim">全仓模拟共享账户权益，未模拟维持保证金与强平。保证金占比按单仓占用除以账户权益计算。</p>
         </div>
       ) : null}
     </div>
@@ -249,32 +248,25 @@ function ColumnPicker({ columns }: { columns: PositionColumnId[] }) {
 
 function positionCell(id: PositionColumnId, pos: Position) {
   const mark = markPrice(pos.symbol, pos.side);
-  const upnl = positionUpnl(pos.symbol);
+  const upnl = positionUpnl(pos.symbol, pos.id);
   const digits = priceDigits(specOf(pos.symbol));
   if (id === 'symbol') return <Sym symbol={pos.symbol} />;
   if (id === 'strategy') return <span className="mut">{pos.example ? '示例' : strategyById(pos.strategyId || '')?.name || pos.strategyId || '手动'}</span>;
   if (id === 'side') return <span className={`side-tag ${pos.side === 'long' ? 'long' : 'short'}`}>{pos.side === 'long' ? '多' : '空'}</span>;
-  if (id === 'leverage') return <span className="num">{pos.leverage}x 逐仓</span>;
+  if (id === 'leverage') return <span className="num">{pos.leverage}x 全仓</span>;
   if (id === 'qty') return <span className="num">{fmt(pos.qty, pos.qty >= 1 ? 3 : 4)}</span>;
   if (id === 'entry') return <span className="num">{fmt(pos.entry, digits)}</span>;
   if (id === 'mark') return <span className="num">{mark ? fmt(mark, digits) : '—'}</span>;
   if (id === 'notional') return <span className="num">{mark ? fmt(pos.qty * mark, 2) : '—'}</span>;
   if (id === 'margin') return <span className="num">{fmt(pos.margin, 2)}</span>;
   if (id === 'marginRatio') {
-    const ratio = marginRatio(pos.margin, upnl, pos.qty, mark);
+    const equity = accountEquity();
+    const ratio = equity > 0 ? pos.margin / equity : null;
     return <span className="num">{ratio == null ? '—' : `${(ratio * 100).toFixed(1)}%`}</span>;
   }
   if (id === 'stop') return <span className="num">{fmt(pos.stop, digits)}</span>;
   if (id === 'target') return <span className="num">{fmt(pos.target, digits)}</span>;
-  if (id === 'liq') {
-    const liq = paperLiquidation(pos);
-    return <span className="num" title="模拟估算">{liq == null ? '打不穿' : fmt(liq, digits)}</span>;
-  }
-  if (id === 'liqDist') {
-    const dist = liquidationDistance(pos.side, mark, paperLiquidation(pos));
-    if (dist == null) return <span className="dim">—</span>;
-    return <span className={`num ${dist < 0 ? 'down' : ''}`} style={dist >= 0 && dist < 0.05 ? { color: 'var(--warn)' } : undefined}>{(dist * 100).toFixed(1)}%</span>;
-  }
+  if (id === 'liq' || id === 'liqDist') return <span title="全仓模拟未估算强平">—</span>;
   if (id === 'planned') return <span className="num">{pos.plannedLoss.toFixed(1)} U</span>;
   if (id === 'upnl') return <Money value={upnl} />;
   if (id === 'funding') return <Money value={pos.funding} />;

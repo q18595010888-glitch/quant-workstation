@@ -25,12 +25,15 @@ export interface MarketSnap {
   last: number;
   bid: number | null;
   ask: number | null;
+  depth?: DepthBook;
   bidQty: number;
   askQty: number;
   now: number;
 }
 
 export interface PaperEnv {
+  hedgeMode?: boolean;
+  positionId?: string;
   spec: SymbolSpec;
   snap: MarketSnap;
   pauseNew: boolean;
@@ -93,7 +96,25 @@ export function snapFrom(last: number, depth: DepthBook | null, now = Date.now()
   const ask = depth?.asks[0]?.price ?? null;
   const bidQty = depth?.bids.reduce((s, l) => s + l.qty, 0) ?? 0;
   const askQty = depth?.asks.reduce((s, l) => s + l.qty, 0) ?? 0;
-  return { last, bid, ask, bidQty, askQty, now };
+  return { last, bid, ask, bidQty, askQty, now, depth: depth ?? undefined };
+}
+
+function executable(draft: DraftOrder, snap: MarketSnap, requested: number) {
+  const buy = draft.side === 'long';
+  const limit = draft.type === 'limit' ? draft.price : null;
+  const levels = buy ? snap.depth?.asks : snap.depth?.bids;
+  const best = buy ? snap.ask : snap.bid;
+  const fallback = [{ price: best ?? snap.last, qty: buy ? snap.askQty : snap.bidQty }];
+  let value = 0, qty = 0;
+  for (const level of levels ?? fallback) {
+    if (limit != null && (buy ? level.price > limit : level.price < limit)) break;
+    if (!(level.price > 0 && level.qty > 0)) continue;
+    const take = Math.min(requested - qty, level.qty);
+    value += take * level.price;
+    qty += take;
+    if (qty >= requested) break;
+  }
+  return { qty, price: qty ? value / qty : 0 };
 }
 
 function plannedFill(draft: DraftOrder, env: PaperEnv): { price: number; maker: boolean } {
@@ -119,7 +140,7 @@ function plannedFill(draft: DraftOrder, env: PaperEnv): { price: number; maker: 
 }
 
 function accountEquity(account: PaperAccount, env: PaperEnv): number {
-  if (env.equity != null && env.equity > 0) return env.equity;
+  if (env.equity != null) return Number.isFinite(env.equity) ? env.equity : 0;
   return account.wallet + account.positions.reduce((s, p) => s + p.margin, 0);
 }
 
@@ -134,10 +155,11 @@ function riskPositions(account: PaperAccount, mark: number): RiskPosition[] {
 
 export function quoteOrder(account: PaperAccount, draft: DraftOrder, env: PaperEnv): Quote {
   const est = plannedFill(draft, env);
-  const fill = roundToTick(est.price, env.spec.tickSize);
+  let fill = roundToTick(est.price, env.spec.tickSize);
   const dist = Math.abs(fill - draft.stop);
   const stopDistance = fill > 0 ? dist / fill : 0;
   const equity = accountEquity(account, env);
+  const available = Math.max(0, equity - account.positions.reduce((n, p) => n + p.margin, 0));
   const same = account.positions.find((p) => p.symbol === draft.symbol && p.side === draft.side);
   let qty = draft.qty;
   let leverage = 1;
@@ -149,7 +171,7 @@ export function quoteOrder(account: PaperAccount, draft: DraftOrder, env: PaperE
       equity,
       entry: fill,
       stop: draft.stop,
-      available: account.wallet,
+      available,
       contractMax: env.spec.maxLeverage,
       step: env.spec.stepSize,
       minQty: env.spec.minQty,
@@ -170,7 +192,7 @@ export function quoteOrder(account: PaperAccount, draft: DraftOrder, env: PaperE
     plannedLoss = qty * dist;
     const cap = Math.max(1, Math.min(env.spec.maxLeverage, Math.floor(env.leverageMax ?? env.spec.maxLeverage)));
     const floor = Math.min(cap, Math.max(1, Math.floor(env.leverageMin ?? 1)));
-    const needed = notional > 0 ? Math.min(cap, Math.max(1, Math.ceil(notional / Math.max(account.wallet, 1)))) : 1;
+    const needed = notional > 0 ? Math.min(cap, Math.max(1, Math.ceil(notional / Math.max(available, 1)))) : 1;
     leverage = Math.min(cap, Math.max(floor, needed));
     margin = leverage > 0 ? notional / leverage : notional;
     if (env.maxMargin != null && margin > env.maxMargin + 1e-6) {
@@ -178,6 +200,18 @@ export function quoteOrder(account: PaperAccount, draft: DraftOrder, env: PaperE
       notional = qty * fill;
       plannedLoss = qty * dist;
       margin = leverage > 0 ? notional / leverage : notional;
+    }
+  }
+  const sweep = executable(draft, env.snap, qty);
+  if (!est.maker && sweep.qty > 0 && draft.type !== 'stop') {
+    const amount = floorToStep(sweep.qty, env.spec.stepSize);
+    const avg = executable(draft, env.snap, amount).price;
+    if (avg > 0) {
+      const impact = draft.type === 'market' ? env.slippage : 0;
+      fill = roundToTick(avg * (draft.side === 'long' ? 1 + impact : 1 - impact), env.spec.tickSize);
+      notional = qty * fill;
+      margin = notional / leverage;
+      plannedLoss = qty * Math.abs(fill - draft.stop);
     }
   }
   const decision = evaluateRisk({
@@ -189,17 +223,20 @@ export function quoteOrder(account: PaperAccount, draft: DraftOrder, env: PaperE
     pauseNew: env.pauseNew,
     corr: env.corr,
     adding: Boolean(same),
+    hedgeMode: env.hedgeMode,
     immediateReverse: env.immediateReverse,
     fundingRate: env.fundingRate,
   });
   const fee = notional * (est.maker ? MAKER_FEE : (env.takerFee ?? TAKER_FEE));
   const reasons = [...decision.reasons];
+  if (same && same.strategyId !== draft.strategyId) reasons.push('同向持仓属于其他策略，不能合并');
+  if (!(fill > 0 && Number.isFinite(fill))) reasons.push('成交价无效');
   if (!(qty > 0)) reasons.push('数量小于最小步长');
   else if (qty < env.spec.minQty) reasons.push(`数量低于最小下单量 ${env.spec.minQty}`);
   if (notional > 0 && notional < env.spec.minNotional) reasons.push(`名义价值低于 ${env.spec.minNotional} USDT`);
   const sideOk = draft.side === 'long' ? draft.stop < fill && draft.target > fill : draft.stop > fill && draft.target < fill;
   if (!sideOk) reasons.push('止损或止盈在错误的一侧');
-  if (margin + fee > account.wallet + 1e-8) reasons.push('可用余额不够支付保证金和手续费');
+  if (margin + fee > available + 1e-8) reasons.push('可用余额不够支付保证金和手续费');
   if (env.maxMargin != null && margin > env.maxMargin + 1e-6) reasons.push(`单笔保证金 ${margin.toFixed(2)} U，超过上限 ${env.maxMargin.toFixed(2)} U`);
   return {
     fill,
@@ -262,8 +299,8 @@ export function submitPaper(account: PaperAccount, draft: DraftOrder, env: Paper
       (draft.side === 'long' ? env.snap.last >= (draft.trigger ?? Infinity) : env.snap.last <= (draft.trigger ?? -Infinity)));
 
   if (draft.fok && draft.type === 'limit') {
-    const visible = draft.side === 'long' ? env.snap.askQty : env.snap.bidQty;
-    if (env.snap.ask != null && visible + 1e-9 < q.qty) {
+    const visible = executable(draft, env.snap, q.qty).qty;
+    if (!crossed || visible + 1e-9 < q.qty) {
       const reason = 'FOK 未全成，已取消';
       pushLog(logs, 'ORDER', `${draft.symbol} 限价 FOK 未全成，取消，不追单`, t0);
       pushAudit(audit, { t: t0, symbol: draft.symbol, event: '提交订单', result: '未成交', reason, ms: 1 });
@@ -334,14 +371,14 @@ function fillOpen(
   audit: AuditRow[],
 ): PaperEffect {
   const t = env.snap.now;
-  const visible = draft.side === 'long' ? env.snap.askQty : env.snap.bidQty;
+  const visible = executable(draft, env.snap, q.qty).qty;
   let qty = q.qty;
   let partial = false;
-  if (draft.type === 'market' && visible > 0 && visible + 1e-9 < qty) {
+  if (!q.maker && (visible > 0 || env.snap.depth) && visible + 1e-9 < qty) {
     qty = floorToStep(visible, env.spec.stepSize);
     partial = qty > 0 && qty < q.qty;
   }
-  if (!(qty > 0)) {
+  if (!(qty > 0) || qty < env.spec.minQty || qty * q.fill < env.spec.minNotional) {
     const reason = '盘口数量不足，未成交';
     pushLog(logs, 'ORDER', `${draft.symbol} ${reason}`, t);
     return {
@@ -369,6 +406,7 @@ function fillOpen(
     plannedLoss,
     strategyId: draft.strategyId,
     openedAt: t,
+    settlement: { lots: [{ from: t, qty }], paid: [] },
     signalAt: draft.signalAt ?? t,
     entryFee: fee,
     funding: 0,
@@ -383,7 +421,7 @@ function fillOpen(
   const order: PaperOrder = {
     ...baseOrder(draft, clientId, t),
     status: partial ? 'partial' : 'filled',
-    qty,
+    qty: q.qty,
     filledQty: qty,
     fillPrice: q.fill,
     price: draft.type === 'market' ? null : q.fill,
@@ -391,7 +429,7 @@ function fillOpen(
     updatedAt: t,
   };
   const sideText = draft.side === 'long' ? '开多' : '开空';
-  pushLog(logs, 'ORDER', `${draft.symbol} ${sideText} 已成交 ${fmtPx(q.fill)}，${q.leverage}x 逐仓`, t);
+  pushLog(logs, 'ORDER', `${draft.symbol} ${sideText} 已成交 ${fmtPx(q.fill)}，${q.leverage}x 全仓模拟`, t);
   pushAudit(audit, { t, symbol: draft.symbol, event: '订单回报', result: partial ? '部分成交' : '已成交', reason: order.reason, ms: 1 });
   const existing = account.positions.find((p) => p.symbol === pos.symbol && p.side === pos.side);
   const positions = existing
@@ -400,6 +438,7 @@ function fillOpen(
           ? {
               ...p,
               qty: p.qty + pos.qty,
+              settlement: { ...share(p), lots: [...share(p).lots, { from: t, qty }] },
               entry: (p.entry * p.qty + pos.entry * pos.qty) / (p.qty + pos.qty),
               margin: p.margin + margin,
               plannedLoss: p.plannedLoss + plannedLoss,
@@ -425,10 +464,22 @@ function fillOpen(
   return { account: markEquity(next, t), logs, audit, ok: true, message: partial ? '部分成交' : '已成交' };
 }
 
+function selectPosition(account: PaperAccount, symbol: string, id?: string) {
+  const matches = account.positions.filter(p => p.symbol === symbol && (!id || p.id === id));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function share(pos: Position, fraction = 1) {
+  const history = pos.settlement ?? {
+    lots: [{ from: pos.openedAt, qty: pos.qty }], paid: [], legacyUntil: pos.fundingAppliedUntil,
+  };
+  return { ...history, lots: history.lots.map(lot => ({ ...lot, qty: lot.qty * fraction })) };
+}
+
 export function closePosition(account: PaperAccount, symbol: string, env: PaperEnv, reason = '手动平仓'): PaperEffect {
   const logs: LogLine[] = [];
   const audit: AuditRow[] = [];
-  const pos = account.positions.find((p) => p.symbol === symbol);
+  const pos = selectPosition(account, symbol, env.positionId);
   if (!pos) return { account, logs, audit, ok: false, message: '没有这个持仓' };
   const raw = pos.side === 'long' ? env.snap.bid ?? env.snap.last : env.snap.ask ?? env.snap.last;
   const fill = roundToTick(pos.side === 'long' ? raw * (1 - env.slippage) : raw * (1 + env.slippage), env.spec.tickSize);
@@ -478,6 +529,7 @@ function applyClose(
     target: pos.target,
     signalAt: pos.signalAt,
     openedAt: pos.openedAt,
+    settlement: share(pos),
     closedAt: now,
     fee: pos.entryFee + exitFee,
     funding: pos.funding,
@@ -537,7 +589,7 @@ export function liveScaleAction(pos: Position, price: number): 'add' | 'reduce' 
 export function reducePosition(account: PaperAccount, symbol: string, env: PaperEnv): PaperEffect {
   const logs: LogLine[] = [];
   const audit: AuditRow[] = [];
-  const pos = account.positions.find((p) => p.symbol === symbol);
+  const pos = selectPosition(account, symbol, env.positionId);
   if (!pos) return { account, logs, audit, ok: false, message: '没有这个持仓' };
   const raw = pos.side === 'long' ? env.snap.bid ?? env.snap.last : env.snap.ask ?? env.snap.last;
   const fill = roundToTick(pos.side === 'long' ? raw * (1 - env.slippage) : raw * (1 + env.slippage), env.spec.tickSize);
@@ -566,6 +618,7 @@ export function reducePosition(account: PaperAccount, symbol: string, env: Paper
     target: pos.target,
     signalAt: pos.signalAt,
     openedAt: pos.openedAt,
+    settlement: share(pos, portion),
     closedAt: env.snap.now,
     fee: allocatedFee + exitFee,
     funding: allocatedFunding,
@@ -586,6 +639,7 @@ export function reducePosition(account: PaperAccount, symbol: string, env: Paper
         ? {
             ...p,
             qty: p.qty - half,
+            settlement: share(p, 1 - portion),
             margin: p.margin - released,
             entryFee: p.entryFee - allocatedFee,
             funding: p.funding - allocatedFunding,
@@ -624,7 +678,7 @@ export function reducePosition(account: PaperAccount, symbol: string, env: Paper
 }
 
 export function addToPosition(account: PaperAccount, symbol: string, env: PaperEnv): PaperEffect {
-  const pos = account.positions.find((p) => p.symbol === symbol);
+  const pos = selectPosition(account, symbol, env.positionId);
   if (!pos) return { account, logs: [], audit: [], ok: false, message: '没有这个持仓' };
   const qty = floorToStep((pos.baseQty ?? pos.qty) / 2, env.spec.stepSize);
   if (!(qty >= env.spec.minQty)) return { account, logs: [], audit: [], ok: false, message: '加仓数量低于最小步长' };
@@ -656,7 +710,7 @@ export function onQuotes(
   slippage = DEFAULT_SLIPPAGE,
   pauseNew = false,
   corr: (a: string, b: string) => number | null = () => null,
-  limits: Pick<PaperEnv, 'leverageMin' | 'leverageMax' | 'maxMargin' | 'takerFee'> = {},
+  limits: Pick<PaperEnv, 'leverageMin' | 'leverageMax' | 'maxMargin' | 'takerFee' | 'hedgeMode' | 'equity'> = {},
 ): PaperEffect {
   let next = account;
   const logs: LogLine[] = [];
@@ -669,8 +723,8 @@ export function onQuotes(
     const hit =
       order.type === 'limit'
         ? order.side === 'long'
-          ? snap.last <= trigger || (snap.ask != null && snap.ask <= trigger)
-          : snap.last >= trigger || (snap.bid != null && snap.bid >= trigger)
+          ? (snap.ask ?? snap.last) <= trigger
+          : (snap.bid ?? snap.last) >= trigger
         : order.type === 'stop'
           ? order.side === 'long'
             ? snap.last >= trigger
@@ -688,8 +742,8 @@ export function onQuotes(
     const draft: DraftOrder = {
       symbol: order.symbol,
       side: order.side,
-      type: 'market',
-      price: null,
+      type: order.type === 'limit' ? 'limit' : 'market',
+      price: order.type === 'limit' ? trigger : null,
       trigger: null,
       qty: order.qty,
       stop: order.stop,
@@ -698,12 +752,17 @@ export function onQuotes(
       strategyId: order.strategyId,
       autoQty: false,
     };
-    const env: PaperEnv = { spec, snap, pauseNew, corr, slippage, ...limits };
+    const env: PaperEnv = { spec, snap, pauseNew, corr, slippage, ...limits,
+      equity: limits.equity == null ? undefined : limits.equity + next.wallet - account.wallet };
     const q = quoteOrder(
       { ...next, orders: next.orders.filter((o) => o.id !== order.id) },
       draft,
       env,
     );
+    if (order.type === 'limit' && q.fill > 0) {
+      q.maker = true;
+      q.fee = q.notional * MAKER_FEE;
+    }
     if (!q.decision.ok) {
       pushLog(logs, 'RISK', `${order.symbol} 挂单触发后被风控拦住：${q.decision.reasons[0]}`, snap.now);
       next = {
@@ -725,7 +784,7 @@ export function onQuotes(
     const hitTarget = pos.side === 'long' ? px >= pos.target : px <= pos.target;
     if (!hitStop && !hitTarget) continue;
     const reason = hitStop ? '止损' : '止盈';
-    const raw = hitStop ? pos.stop : pos.target;
+    const raw = hitStop ? px : pos.target;
     const fill = pos.side === 'long' ? raw * (1 - slippage) : raw * (1 + slippage);
     const effect = applyClose(next, pos, roundToTick(fill, spec.tickSize), reason, snap.now, logs, audit, limits.takerFee ?? TAKER_FEE, raw);
     next = effect.account;
@@ -735,20 +794,35 @@ export function onQuotes(
 
 export function accrueFunding(account: PaperAccount, events: { symbol: string; t: number; rate: number; markPrice?: number }[], markOf: (symbol: string) => number): PaperAccount {
   let wallet = account.wallet;
-  const positions = account.positions.map((pos) => {
-    let funding = pos.funding;
-    let until = pos.fundingAppliedUntil ?? pos.openedAt;
-    for (const ev of events) {
-      if (ev.symbol !== pos.symbol || ev.t <= until || ev.t < pos.openedAt) continue;
-      const pay = pos.qty * (ev.markPrice ?? markOf(pos.symbol)) * ev.rate;
-      const pnl = pos.side === 'long' ? -pay : pay;
-      funding += pnl;
-      wallet += pnl;
-      until = ev.t;
+  const grouped = new Map<string, typeof events>();
+  for (const e of events) {
+    const list = grouped.get(e.symbol) ?? [];
+    list.push(e);
+    grouped.set(e.symbol, list);
+  }
+  function settle<T extends Position | ClosedTrade>(row: T): T {
+    // 旧成交没有分批记录，保持原账。旧持仓从最后结算点继续。
+    if (row.example || ('closedAt' in row && (!row.settlement || row.source !== 'paper'))) return row;
+    const history = row.settlement ?? share(row as Position);
+    const paid = new Set(history.paid);
+    let delta = 0;
+    for (const ev of grouped.get(row.symbol) ?? []) {
+      if (ev.t <= (history.legacyUntil ?? row.openedAt) || paid.has(ev.t) ||
+          ('closedAt' in row && ev.t > row.closedAt)) continue;
+      const qty = history.lots.reduce((v, l) => v + (l.from < ev.t ? l.qty : 0), 0);
+      const price = ev.markPrice ?? markOf(row.symbol);
+      if (!(qty > 0 && price > 0 && Number.isFinite(price) && Number.isFinite(ev.rate))) continue;
+      delta += (row.side === 'long' ? -1 : 1) * qty * price * ev.rate;
+      paid.add(ev.t);
     }
-    return { ...pos, funding, fundingAppliedUntil: until };
-  });
-  return { ...account, wallet, positions };
+    if (paid.size === history.paid.length) return row;
+    wallet += delta;
+    return { ...row, settlement: { ...history, paid: [...paid] }, funding: row.funding + delta,
+      ...('closedAt' in row ? { pnl: row.pnl + delta } : {}) };
+  }
+  const positions = account.positions.map(settle);
+  const trades = account.trades.map(settle);
+  return { ...account, wallet, positions, trades };
 }
 
 export function markToMarket(account: PaperAccount, markOf: (pos: Position) => number): number {
@@ -823,4 +897,21 @@ export function exampleAccount(now = Date.now()): PaperAccount {
     createdAt: now - 7 * 24 * 3600_000,
     example: true,
   };
+}
+
+
+export function ledgerStats(trades: ClosedTrade[]) {
+  const groups = new Map<string, { count: number; net: number; fees: number; funding: number; peak: number; drawdown: number }>();
+  for (const trade of trades.slice().reverse()) {
+    if (trade.example || trade.source !== 'paper') continue;
+    const stat = groups.get(trade.strategyId) ?? { count: 0, net: 0, fees: 0, funding: 0, peak: 0, drawdown: 0 };
+    stat.count++;
+    stat.net += trade.pnl;
+    stat.fees += trade.fee;
+    stat.funding += trade.funding;
+    stat.peak = Math.max(stat.peak, stat.net);
+    stat.drawdown = Math.max(stat.drawdown, stat.peak - stat.net);
+    groups.set(trade.strategyId, stat);
+  }
+  return groups;
 }

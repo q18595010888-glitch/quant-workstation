@@ -10,9 +10,9 @@
 
 ### 安装包
 
-`QuantWorkstation-m1-setup.exe` 是 NSIS 安装程序，默认装到 `%LOCALAPPDATA%\QuantWorkstation`，并在开始菜单放「量化工作台」。不需要另装 Node。没有代码签名，SmartScreen 可能提示未知发布者。
+`QuantWorkstationPaper-0.2.0-Setup-x64.exe` 安装到 `%LOCALAPPDATA%\Programs\QuantWorkstationPaper`，使用独立的空白模拟账本。普通安装会创建桌面和开始菜单快捷方式。无需另装 Node。安装包没有代码签名，Windows 可能提示未知发布者。详见 [0.2.0 改动、验证与限制](docs/0.2.0-paper.md)。
 
-自己打包：先 `npm run pack:win`，再在已安装 NSIS 的机器上执行 `makensis -INPUTCHARSET UTF8 build/installer.nsi`。没有安装器时，也可以直接运行 `release/QuantWorkstation-win32-x64/QuantWorkstation.exe`。
+使用 Node.js 24 和 NSIS 3 编译。运行 `npm ci`，将 makensis.exe 加入 PATH 或设置 MAKENSIS 到完整路径，执行 `npm run pack:win`。可将 ELECTRON_ZIP_DIR 指向存有官方 electron-v33.4.11-win32-x64.zip 的目录，构建脚本自动核验哈希。输出在 release 下。
 
 ### 从源码跑
 
@@ -44,7 +44,7 @@ npm start
 - 合约范围只有 BTCUSDT、ETHUSDT、美股 `EQUITY` 永续、韩股 `KR_EQUITY` 永续。清单从公开 `exchangeInfo` 来，不是写死的四五个代码。默认自选是 NVDA、MU、TSLA、QQQ、BTC、ETH、海力士、三星，可以钉上或取消。
 - K 线可以切换 15 分 / 1 小时 / 4 小时 / 1 天，滚轮缩放，拖动平移，双击回到最新。选 15 分钟时向币安公开行情请求 `interval=15m`，不需要密钥。断网时这个周期没有快照，会是空的。
 - 盘口用公开深度。快照里没有深度，连上行情后才有。
-- 下单票据只进模拟盘。策略按最近一根已收盘 K 线自动开平，不弹确认。不通过风控就拒绝，并记一条 RISK 日志。
+- 下单票据只进模拟盘。策略在收盘后生成信号，自动开仓等待新盘口，平仓按已有行情估算。不通过风控就拒绝，并记一条 RISK 日志。
 - 模拟账户从 10,000 USDT 起，持仓、委托和设置写在本机（浏览器是 localStorage，桌面版是用户数据目录里的 `paper-state.json`）。设置里可以载入一份标成「示例」的账本，用来对照预览，那些开仓价不是本机成交。
 - 界面回测在收盘确认信号，下一根开盘成交，按设置中的吃单费率和滑点计算。同一根 K 线同时触及止损和止盈时按止损处理。仅计入已获取的资金费，完整性未核验。
 - 模拟盘平仓会记下策略、合约、开平时间、信号依据、手续费、资金费和结果。复盘可以打开一笔回测或模拟成交，看这些字段和前后 K 线，笔记保存在本机。

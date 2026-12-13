@@ -1,6 +1,6 @@
 {
   "name": "quant-workstation",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "量化工作台：币安 U 本位模拟盘。不下实盘、不下测试网。",
   "main": "electron/main.cjs",
@@ -13,7 +13,7 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "start": "electron .",
-    "pack:win": "npm run build && npx electron-packager . QuantWorkstation --platform=win32 --arch=x64 --out=release --overwrite --asar --executable-name=QuantWorkstation --ignore=/node_modules --ignore=^/src --ignore=^/tests --ignore=^/public --ignore=^/release --ignore=^/docs --ignore=^/build"
+    "pack:win": "npm run build && node scripts/package-win.mjs"
   },
   "dependencies": {
     "@fontsource/noto-sans-mono": "^5.2.5",

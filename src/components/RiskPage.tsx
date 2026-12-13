@@ -1,3 +1,4 @@
+import { accountEquity } from '../state/store';
 import { useState } from 'react';
 import { logReturns, pearson } from '../engine/correlation';
 import { bj, symbolView } from '../engine/format';
@@ -18,7 +19,7 @@ export function RiskPage() {
   const sample = Math.min(...returns.map((r) => r.length).filter((n) => n > 0), 160);
   const planned = app.account.positions.reduce((s, p) => s + p.plannedLoss, 0);
   const maxOne = app.account.positions.reduce((m, p) => Math.max(m, p.plannedLoss), 0);
-  const cap = singleTradeCap(app.account.wallet + app.account.positions.reduce((s, p) => s + p.margin, 0));
+  const cap = singleTradeCap(accountEquity());
   const cards = [
     ['单笔计划亏损', '0.5%', `上限 ${cap.toFixed(2)} U`, maxOne / Math.max(cap, 1e-9)],
     ['同向相关合计', `${RISK.corrMultiple} 倍`, `上限 ${(cap * RISK.corrMultiple).toFixed(2)} U`, 0],
@@ -63,7 +64,7 @@ export function RiskPage() {
       <div style={{ display: 'grid', gridTemplateColumns: '420px minmax(0,1fr)', gap: 12, flex: 1, minHeight: 0 }}>
         <div style={{ display: 'grid', gridTemplateRows: 'auto minmax(0,1fr)', gap: 12, minHeight: 0 }}>
           <div className="card pad">
-            <h3>杠杆 <span className="r">逐仓</span></h3>
+            <h3>杠杆 <span className="r">全仓模拟</span></h3>
             <div className="levgrid">
               {[['先定亏损', '0.5%'], ['再算数量', '止损'], ['杠杆只为放下', '上限内']].map(([a, b]) => (
                 <div key={a}><div className="dim" style={{ fontSize: 11.5 }}>{a}</div><div className="num" style={{ fontSize: 18, fontWeight: 600, marginTop: 4, color: 'var(--acc)' }}>{b}</div></div>

@@ -43,7 +43,7 @@ export const POSITION_COLUMN_LABEL: Record<PositionColumnId, string> = {
   mark: '标记价',
   notional: '名义价值',
   margin: '保证金',
-  marginRatio: '保证金率',
+  marginRatio: '保证金占比',
   stop: '止损',
   target: '止盈',
   liq: '强平价格',

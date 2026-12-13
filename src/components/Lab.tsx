@@ -61,7 +61,7 @@ export function Lab() {
       <div className="pagehead">
         <div>
           <h2>策略实验室</h2>
-          <p>回测设置 · 单边吃单 {app.settings.takerFeeBps} bp · 滑点 {app.settings.slippageBps} bp · 资金费按已取得的结算记录计算 · JSON 导入默认观察</p>
+          <p>回测设置 · 单边吃单 {app.settings.takerFeeBps} bp · 滑点 {app.settings.slippageBps} bp · 资金费按已取得的结算记录计算 · 仅开发回放，非独立验证</p>
         </div>
         <div style={{ flex: 1 }} />
         <button className="btn" onClick={() => fileRef.current?.click()}>导入策略</button>
@@ -182,7 +182,7 @@ export function Lab() {
               <div className="splitbar">
                 <div style={{ flex: 6, background: 'rgba(143,179,255,.18)', color: '#b9ceff' }}>训练 60%</div>
                 <div style={{ flex: 2, background: 'rgba(217,178,111,.18)', color: '#e6cda0' }}>顺序验证 20%</div>
-                <div style={{ flex: 2, background: 'rgba(201,166,255,.18)', color: '#dcc8ff' }}>盲测 20%</div>
+                <div style={{ flex: 2, background: 'rgba(201,166,255,.18)', color: '#dcc8ff' }}>尾段回放 20%</div>
               </div>
             </div>
             <div className="pad scroll">

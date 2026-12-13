@@ -123,7 +123,7 @@ const fundingBook = new Map<string, FundingPoint[]>();
 const scanned = new Map<string, number>();
 const observeEntries = new Map<string, number[]>();
 const lastTakeProfit = new Map<string, { side: 'long' | 'short'; t: number }>();
-let blockImmediateReverse = false;
+
 const listeners = new Set<() => void>();
 let saveTimer = 0;
 
@@ -364,6 +364,7 @@ function paperLimits() {
   const leverageMin = Math.max(1, Math.floor(settings.leverageMin || 1));
   const leverageMax = Math.max(leverageMin, Math.floor(settings.leverageMax || leverageMin));
   return {
+    hedgeMode: true,
     leverageMin,
     leverageMax,
     maxMargin: Math.max(0, settings.maxMargin),
@@ -412,6 +413,7 @@ export function toggleWatch(symbol: string) {
 }
 
 export function updateSettings(partial: Partial<Settings>) {
+  if (partial.pauseNew) waiting.clear();
   const settings = { ...state.settings, ...partial };
   const changed = settings.takerFeeBps !== state.settings.takerFeeBps ||
     settings.slippageBps !== state.settings.slippageBps;
@@ -429,6 +431,7 @@ export function setLab(labId: string) {
 }
 
 export function deleteStrategy(id: string) {
+  for (const [k, v] of waiting) if (v.draft.strategyId === id) waiting.delete(k);
   const strat = strategyById(id);
   if (!strat || deletedIds.includes(id)) return;
   deletedIds = [...deletedIds, id];
@@ -465,6 +468,7 @@ export function importStrategyFile(text: string) {
     toast(parsed.error);
     return;
   }
+  for (const [k, v] of waiting) if (v.draft.strategyId === parsed.spec.id) waiting.delete(k);
   const index = importedSpecs.findIndex((s) => s.id === parsed.spec.id);
   importedSpecs = index >= 0 ? importedSpecs.map((s, i) => (i === index ? parsed.spec : s)) : [...importedSpecs, parsed.spec];
   deletedIds = deletedIds.filter((id) => id !== parsed.spec.id);
@@ -495,6 +499,7 @@ export function rerunLab() {
 }
 
 export function setMode(id: string, mode: StrategyMode) {
+  for (const [k, v] of waiting) if (v.draft.strategyId === id) waiting.delete(k);
   const strat = strategyById(id);
   if (!strat) return;
   if (strat.id === 'm1_break' && mode === 'running') {
@@ -535,8 +540,29 @@ function latestFunding(symbol: string): number | null {
   return rows?.length ? rows[rows.length - 1].rate : null;
 }
 
-export function placeOrder(draft: DraftOrder) {
-  const snap = snapFrom(lastPrice(draft.symbol), state.chartSymbol === draft.symbol ? state.depth : null);
+// 自动信号只接受生成后到达的新盘口。过期、暂停、移除、全平后不重放。
+const waiting = new Map<string, { draft: DraftOrder; after: number; until: number; reverse: boolean }>();
+function matchSignals(symbol: string, book: MarketSnap) {
+  for (const [key, pending] of waiting) {
+    const { draft, after, until, reverse } = pending;
+    const id = draft.strategyId!;
+    if (Date.now() >= until || state.settings.pauseNew || deletedIds.includes(id) || state.modes[id] !== 'running') {
+      waiting.delete(key);
+      continue;
+    }
+    if (draft.symbol !== symbol || book.now <= after || Date.now() - book.now >= 3000 ||
+        !(draft.side === 'long' ? book.askQty > 0 : book.bidQty > 0)) continue;
+    waiting.delete(key);
+    if (state.account.positions.some(p => p.symbol === symbol && (p.strategyId === id || p.side === draft.side))) continue;
+    placeOrder(draft, reverse);
+  }
+}
+
+export function placeOrder(draft: DraftOrder, reverse = false) {
+  const book = draft.strategyId || !state.depth || state.chartSymbol !== draft.symbol ? recentBook.get(draft.symbol) : undefined;
+  const snap = book && Date.now() - book.now < 3000
+    ? { ...book, now: Date.now() }
+    : snapFrom(lastPrice(draft.symbol), state.chartSymbol === draft.symbol ? state.depth : null);
   const effect = submitPaper(state.account, draft, {
     spec: specOf(draft.symbol),
     snap,
@@ -545,7 +571,7 @@ export function placeOrder(draft: DraftOrder) {
     slippage: slippage(),
     equity: accountEquity(),
     fundingRate: latestFunding(draft.symbol),
-    immediateReverse: blockImmediateReverse,
+    immediateReverse: reverse,
     ...paperLimits(),
   });
   pushEffects(effect.logs, effect.audit, effect.account, effect.message);
@@ -556,11 +582,12 @@ export function placeOrder(draft: DraftOrder) {
   }
 }
 
-export function closeSymbol(symbol: string, reason = '手动平仓') {
+export function closeSymbol(symbol: string, reason = '手动平仓', positionId?: string) {
   const effect = closePosition(
     state.account,
     symbol,
     {
+      positionId,
       spec: specOf(symbol),
       snap: snapFrom(lastPrice(symbol), state.chartSymbol === symbol ? state.depth : null),
       pauseNew: state.settings.pauseNew,
@@ -575,6 +602,7 @@ export function closeSymbol(symbol: string, reason = '手动平仓') {
 }
 
 export function flatten(pause: boolean) {
+  waiting.clear();
   const effect = flattenAll(
     state.account,
     (symbol, side) => markPrice(symbol, side),
@@ -583,11 +611,14 @@ export function flatten(pause: boolean) {
     pause ? '停止并平掉模拟仓' : '全部平仓',
     paperLimits().takerFee,
   );
+  effect.account = { ...effect.account, orders: effect.account.orders.map(o => o.status === 'open'
+    ? { ...o, status: 'canceled', updatedAt: Date.now(), reason: '全部平仓撤单' } : o) };
   if (pause) state = { ...state, settings: { ...state.settings, pauseNew: true } };
   pushEffects(effect.logs, effect.audit, effect.account, effect.message);
 }
 
 export function resetAccount() {
+  waiting.clear();
   const account = freshAccount();
   state = { ...state, settings: { ...state.settings, paperCapital: 10_000 } };
   pushEffects(
@@ -632,8 +663,8 @@ export function accountEquity(): number {
   return markToMarket(state.account, (pos) => markPrice(pos.symbol, pos.side));
 }
 
-export function positionUpnl(symbol: string): number {
-  const pos = state.account.positions.find((p) => p.symbol === symbol);
+export function positionUpnl(symbol: string, positionId: string): number {
+  const pos = state.account.positions.find((p) => p.symbol === symbol && p.id === positionId);
   if (!pos) return 0;
   return unrealized(pos, markPrice(symbol, pos.side));
 }
@@ -706,6 +737,11 @@ function closedCandles(symbol: string, tf: Timeframe, now = Date.now()) {
   return candlesOf(symbol, tf).filter((c) => c.t + TF_MS[tf] <= now);
 }
 
+// 保留 2027 年 1 月（UTC）供单次独立验证，常规研究只回放此前数据。
+function researchBars(symbol: string, tf: Timeframe) {
+  return closedCandles(symbol, tf, Math.min(Date.now(), Date.UTC(2027, 0, 1)));
+}
+
 function barsOf(strat: Strategy): number {
   let n = 0;
   for (const symbol of strat.symbols) n += candlesOf(symbol, strat.timeframe).length;
@@ -717,7 +753,7 @@ function runOne(id: string) {
   const strat = found ? liveStrategy(found) : undefined;
   if (!strat || strat.role === 'filter' || skipUiBacktest(strat, barsOf(strat))) return;
   const data: Record<string, Candle[]> = {};
-  for (const s of strat.symbols) data[s] = closedCandles(s, strat.timeframe);
+  for (const s of strat.symbols) data[s] = researchBars(s, strat.timeframe);
   if (Object.values(data).every((rows) => rows.length < 30)) return;
   const funding: Record<string, FundingPoint[]> = {};
   for (const s of strat.symbols) {
@@ -761,21 +797,21 @@ function scan(trade: boolean, only?: { symbol: string; tf: Timeframe }) {
       if (only && symbol !== only.symbol) continue;
       const closed = closedCandles(symbol, strat.timeframe, now);
       const last = closed[closed.length - 1];
-      if (!last || last.t + tf <= bootAt || last.t + 2 * tf <= now) continue;
+      if (!last || !(last.v > 0) || last.t + tf <= bootAt || last.t + 2 * tf <= now) continue;
       const key = `${strat.id}|${symbol}`;
       if (scanned.get(key) === last.t) continue;
       scanned.set(key, last.t);
       if (!trade) continue;
       const all: Record<string, Candle[]> = {};
       for (const s of strat.symbols) all[s] = candlesOf(s, strat.timeframe).filter((c) => c.t <= last.t);
-      const pos = state.account.positions.find((p) => p.symbol === symbol);
+      const pos = state.account.positions.find((p) => p.symbol === symbol && p.strategyId === strat.id);
       const decision = live.decide({
         symbol,
         candles: all[symbol] || [],
         all,
         params: live.params,
         recentEntries: (observeEntries.get(key) ?? []).filter((t) => last.t - t < 60 * 60 * 1000),
-        position: pos && pos.strategyId === strat.id ? { side: pos.side, entry: pos.entry, openedAt: pos.openedAt, barsHeld: 1 } : undefined,
+        position: pos && pos.strategyId === strat.id ? { side: pos.side, entry: pos.entry, openedAt: pos.openedAt, barsHeld: Math.max(1, Math.ceil((last.t + tf - pos.openedAt) / tf)) } : undefined,
       });
       if (strat.abandoned || (strat.id === 'm1_break' && !decision.exit)) {
         if (decision.entry) {
@@ -793,7 +829,7 @@ function scan(trade: boolean, only?: { symbol: string; tf: Timeframe }) {
       if (!decision.entry && !decision.exit) continue;
       if (decision.exit && pos && pos.strategyId === strat.id) {
         logs.push({ id: `ex-${key}-${last.t}`, t: now, tag: 'SIGNAL', text: `${strat.name} · ${symbol} ${decision.exit.reason}` });
-        closeSymbol(symbol, decision.exit.reason);
+        closeSymbol(symbol, decision.exit.reason, pos.id);
         continue;
       }
       if (strat.imported && decision.entry && mode !== 'running') {
@@ -804,16 +840,17 @@ function scan(trade: boolean, only?: { symbol: string; tf: Timeframe }) {
           text: `${strat.name} · ${symbol} 观察信号，未开仓：${decision.entry.reasons[0]}`,
         });
       }
-      if (!decision.entry || mode !== 'running' || pos || strat.id === 'm1_break') continue;
+      if (!decision.entry || state.settings.pauseNew || mode !== 'running' || pos || strat.id === 'm1_break') continue;
+      if (state.account.positions.some(p => p.symbol === symbol && p.side === decision.entry?.side)) continue;
       const tp = lastTakeProfit.get(symbol);
-      blockImmediateReverse = Boolean(tp && decision.entry.side !== tp.side && now - tp.t < tf);
+      const reverse = Boolean(tp && decision.entry.side !== tp.side && now - tp.t < tf);
       logs.push({
         id: `en-${key}-${last.t}`,
         t: now,
         tag: 'SIGNAL',
         text: `${strat.name} · ${symbol} ${decision.entry.side === 'long' ? '开多' : '开空'}：${decision.entry.reasons[0]}`,
       });
-      placeOrder({
+      waiting.set(key, { after: Date.now(), until: last.t + 2 * tf, reverse, draft: {
         symbol,
         side: decision.entry.side,
         type: 'market',
@@ -827,8 +864,7 @@ function scan(trade: boolean, only?: { symbol: string; tf: Timeframe }) {
         autoQty: true,
         reasons: decision.entry.reasons,
         signalAt: last.t + tf,
-      });
-      blockImmediateReverse = false;
+      } });
     }
   }
   if (logs.length) {
@@ -849,7 +885,7 @@ async function refreshTickers() {
     for (const pos of state.account.positions) quotes[pos.symbol] = snapFrom(tickers[pos.symbol]?.last || lastPrice(pos.symbol), null);
     for (const order of state.account.orders) if (order.status === 'open') quotes[order.symbol] = snapFrom(tickers[order.symbol]?.last || lastPrice(order.symbol), null);
     if (Object.keys(quotes).length) {
-      const effect = onQuotes(state.account, quotes, Object.fromEntries(state.catalog.map((s) => [s.symbol, s])), slippage(), state.settings.pauseNew, buildCorr(), paperLimits());
+      const effect = onQuotes(state.account, quotes, Object.fromEntries(state.catalog.map((s) => [s.symbol, s])), slippage(), state.settings.pauseNew, buildCorr(), { ...paperLimits(), equity: accountEquity() });
       if (effect.logs.length || effect.account !== state.account) pushEffects(effect.logs, effect.audit, effect.account);
     } else {
       const equity = accountEquity();
@@ -922,30 +958,35 @@ async function refreshLive() {
 }
 
 async function loadFunding() {
-  const symbols = marketSymbols();
+  const tracked = [...state.account.positions, ...state.account.trades.filter(t => t.settlement)];
+  const symbols = [...new Set([...marketSymbols(), ...tracked.map(p => p.symbol)])];
   await Promise.all(
     symbols.map(async (symbol) => {
       const cs = candlesOf(symbol, '4h');
-      const opened = state.account.positions.find((p) => p.symbol === symbol)?.openedAt;
+      const opened = tracked.filter(p => p.symbol === symbol).sort((a,b) => a.openedAt - b.openedAt)[0]?.openedAt;
       const first = cs[0]?.t;
       if (first == null && opened == null) return;
       try {
         const from = Math.min(first ?? Infinity, opened ?? Infinity);
         const prev = fundingBook.get(symbol) ?? [];
         if (fundingBusy.has(symbol)) return;
-        const start = prev.length && (fundingFrom.get(symbol) ?? Infinity) <= from ? prev[prev.length - 1].t + 1 : from;
+        const start = prev.length && (fundingFrom.get(symbol) ?? Infinity) <= from ? Math.max(from, prev[prev.length - 1].t - 86_400_000) : from;
         fundingBusy.add(symbol);
         const rows = await fetchFunding(symbol, start, Date.now()).finally(() => fundingBusy.delete(symbol));
         if (start === from && rows.length) fundingFrom.set(symbol, from);
-        if (rows.length) fundingBook.set(symbol, start === from ? rows : [...prev, ...rows]);
+        if (rows.length) {
+          const points = new Map(prev.map(p => [p.t, p]));
+          for (const row of rows) if (row.markPrice || !points.has(row.t)) points.set(row.t, row);
+          fundingBook.set(symbol, [...points.values()].sort((a, b) => a.t - b.t));
+        }
       } catch {
         /* 资金费缺失时回测按 0 */
       }
     }),
   );
   const events = [...fundingBook.entries()].flatMap(([symbol, rows]) => rows.map((r) => ({ symbol, ...r })));
-  if (events.length && state.account.positions.length) {
-    patch({ account: accrueFunding(state.account, events, lastPrice) }, true);
+  if (events.length && tracked.length) {
+    patch({ account: accrueFunding(state.account, events, () => 0) }, true);
   }
 }
 
@@ -1023,7 +1064,7 @@ function beginReview() {
     }
     const live = withParams(strat, overrides[strat.id] || {});
     const data: Record<string, Candle[]> = {};
-    for (const symbol of live.symbols) data[symbol] = closedCandles(symbol, live.timeframe);
+    for (const symbol of live.symbols) data[symbol] = researchBars(symbol, live.timeframe);
     let decision: ReviewDecision;
     const heavy = skipUiBacktest(strat, Object.values(data).reduce((sum, rows) => sum + rows.length, 0));
     try {
@@ -1129,6 +1170,7 @@ export async function testConnection(): Promise<string> {
   }
 }
 
+const recentBook = new Map<string, MarketSnap>();
 const pendingBooks = new Map<string, MarketSnap>();
 const pendingKlines = new Map<string, { tf: Timeframe; candle: Candle; closed: boolean }>();
 const scaleMute = new Map<string, number>();
@@ -1203,21 +1245,23 @@ function applyLiveBooks() {
   state = { ...state, tickers, latencyMs: latency, feed: 'push', source: 'live' };
   if (Object.keys(quotes).length && (state.account.positions.length || state.account.orders.some((o) => o.status === 'open'))) {
     const specs = Object.fromEntries(state.catalog.map((s) => [s.symbol, s]));
-    const effect = onQuotes(state.account, quotes, specs, slippage(), state.settings.pauseNew, buildCorr(), paperLimits());
+    const effect = onQuotes(state.account, quotes, specs, slippage(), state.settings.pauseNew, buildCorr(), { ...paperLimits(), equity: accountEquity() });
     let account = effect.account;
     const logs = [...effect.logs];
     const audit = [...effect.audit];
-    for (const [symbol, snap] of Object.entries(quotes)) {
-      const pos = account.positions.find((p) => p.symbol === symbol);
-      if (!pos) continue;
+    for (const pos of account.positions) {
+      const symbol = pos.symbol;
+      const snap = quotes[symbol];
+      if (!snap) continue;
       const px = pos.side === 'long' ? snap.bid ?? snap.last : snap.ask ?? snap.last;
       const action = liveScaleAction(pos, px);
-      if (!action) continue;
+      if (!action || !pos.strategyId) continue;
       if (action === 'add' && pos.strategyId &&
           (deletedIds.includes(pos.strategyId) || state.modes[pos.strategyId] !== 'running')) continue;
-      const muted = scaleMute.get(symbol) ?? 0;
+      const muted = scaleMute.get(pos.id) ?? 0;
       if (muted > Date.now()) continue;
       const env = {
+        positionId: pos.id,
         spec: specOf(symbol),
         snap,
         pauseNew: state.settings.pauseNew,
@@ -1231,7 +1275,7 @@ function applyLiveBooks() {
       account = scaled.account;
       logs.push(...scaled.logs);
       audit.push(...scaled.audit);
-      if (!scaled.ok) scaleMute.set(symbol, Date.now() + 60_000);
+      if (!scaled.ok) scaleMute.set(pos.id, Date.now() + 60_000);
     }
     if (logs.length) pushEffects(logs, audit, account);
     else state = { ...state, account };
@@ -1259,8 +1303,11 @@ function scheduleFlush() {
 function ensureMarketStream() {
   if (!marketStream) {
     marketStream = startPublicStream({
-      onBook: (symbol, bid, ask, eventTime) => {
-        pendingBooks.set(symbol, { last: (bid + ask) / 2, bid, ask, bidQty: 0, askQty: 0, now: eventTime });
+      onBook: (symbol, bid, ask, eventTime, bidQty, askQty) => {
+        const snap = { last: (bid + ask) / 2, bid, ask, bidQty, askQty, now: eventTime };
+        recentBook.set(symbol, snap);
+        matchSignals(symbol, snap);
+        pendingBooks.set(symbol, snap);
         scheduleFlush();
       },
       onKline: (symbol, interval, candle, closed, eventTime) => {
@@ -1289,6 +1336,7 @@ export async function boot() {
   hydrate(localStorage.getItem('qw.v1'));
   const fromDisk = desktop()?.loadState?.();
   if (fromDisk) hydrate(fromDisk);
+  window.addEventListener('beforeunload', saveNow);
   window.addEventListener('hashchange', () => patch({ view: readHash() }));
   try {
     await loadSnapshot();

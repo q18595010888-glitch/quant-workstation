@@ -92,13 +92,13 @@ export function intrabarExit(candle: Candle, side: Side, stop: number, target: n
   if (side === 'long') {
     const hitStop = candle.l <= stop;
     const hitTarget = candle.h >= target;
-    if (hitStop) return { price: stop, reason: '止损' };
+    if (hitStop) return { price: Math.min(stop, candle.o), reason: '止损' };
     if (hitTarget) return { price: target, reason: '止盈' };
     return null;
   }
   const hitStop = candle.h >= stop;
   const hitTarget = candle.l <= target;
-  if (hitStop) return { price: stop, reason: '止损' };
+  if (hitStop) return { price: Math.max(stop, candle.o), reason: '止损' };
   if (hitTarget) return { price: target, reason: '止盈' };
   return null;
 }
@@ -215,138 +215,156 @@ export function runBacktest(
     lastExitAt.set(pos.symbol, when);
   }
 
-  for (const ev of events) {
-    const candles = data[ev.symbol];
-    const c = candles[ev.i];
-    const pend = pending.get(ev.symbol);
-    if (pend && c.t > pend.executeAt) pending.delete(ev.symbol);
-    if (pend && c.t === pend.executeAt) {
-      pending.delete(ev.symbol);
-      if (pend.kind === 'exit') {
-        const pos = positions.get(ev.symbol);
-        if (pos) closeAt(pos, c.o, pend.exitReason || '信号平仓', c.t, 'exit');
-      } else if (!positions.has(ev.symbol)) {
-        const fill = slipPrice(c.o, pend.side, 'entry', slippage);
-        let stop = pend.stop;
-        let target = pend.target;
-        if (pend.stopFrac != null && pend.targetFrac != null) {
-          stop = pend.side === 'long' ? fill * (1 - pend.stopFrac) : fill * (1 + pend.stopFrac);
-          target = pend.side === 'long' ? fill * (1 + pend.targetFrac) : fill * (1 - pend.targetFrac);
-        }
-        const stopOk = pend.side === 'long' ? stop < fill && target > fill : stop > fill && target < fill;
-        if (!stopOk) {
-          /* 开盘价已经穿过止损或止盈，放弃 */
-        } else {
-          const spec = specOf(ev.symbol, opts.specs);
-          const equityNow = wallet + [...positions.values()].reduce((s, p) => s + p.margin, 0);
-          const sized = orderSize({
-            equity: equityNow,
-            entry: fill,
-            stop,
-            available: wallet,
-            contractMax: spec.maxLeverage,
-            step: spec.stepSize,
-            minQty: spec.minQty,
-          });
-          const openRisk = [...positions.values()].map((p) => ({
-            symbol: p.symbol,
-            side: p.side,
-            plannedLoss: p.plannedLoss,
-            unrealized: 0,
-          }));
-          const lastRate = (opts.funding?.[ev.symbol] || []).filter((f) => f.t <= c.t).at(-1)?.rate ?? null;
-          const decision = sized
-            ? evaluateRisk({
+  // 同一时间先统一处理所有合约开盘，再处理柱内止损和收盘信号。
+  for (let begin = 0; begin < events.length;) {
+    let end = begin + 1;
+    while (end < events.length && events[end].t === events[begin].t) end++;
+    const frame = events.slice(begin, end);
+    begin = end;
+    for (const ev of frame) {
+      const candles = data[ev.symbol];
+      const c = candles[ev.i];
+      const pend = pending.get(ev.symbol);
+      if (pend && c.t >= pend.executeAt && !(c.v > 0)) {
+        if (pend.kind === 'entry') pending.delete(ev.symbol);
+        continue;
+      }
+      if (pend && pend.kind === 'exit' && c.t > pend.executeAt) pend.executeAt = c.t;
+      if (pend && c.t > pend.executeAt) pending.delete(ev.symbol);
+      if (pend && c.t === pend.executeAt && c.v > 0 && c.t >= pend.signalAt) {
+        pending.delete(ev.symbol);
+        if (pend.kind === 'exit') {
+          const pos = positions.get(ev.symbol);
+          if (pos) closeAt(pos, c.o, pend.exitReason || '信号平仓', c.t, 'exit');
+        } else if (!positions.has(ev.symbol)) {
+          const fill = slipPrice(c.o, pend.side, 'entry', slippage);
+          let stop = pend.stop;
+          let target = pend.target;
+          if (pend.stopFrac != null && pend.targetFrac != null) {
+            stop = pend.side === 'long' ? fill * (1 - pend.stopFrac) : fill * (1 + pend.stopFrac);
+            target = pend.side === 'long' ? fill * (1 + pend.targetFrac) : fill * (1 - pend.targetFrac);
+          }
+          const stopOk = pend.side === 'long' ? stop < fill && target > fill : stop > fill && target < fill;
+          if (!stopOk) {
+            /* 开盘价已经穿过止损或止盈，放弃 */
+          } else {
+            const spec = specOf(ev.symbol, opts.specs);
+            const equityNow = wallet + [...positions.values()].reduce((s, p) => s + p.margin, 0);
+            const sized = orderSize({
+              equity: equityNow,
+              entry: fill,
+              stop,
+              available: wallet,
+              contractMax: spec.maxLeverage,
+              step: spec.stepSize,
+              minQty: spec.minQty,
+            });
+            const openRisk = [...positions.values()].map((p) => ({
+              symbol: p.symbol,
+              side: p.side,
+              plannedLoss: p.plannedLoss,
+              unrealized: 0,
+            }));
+            const lastRate = (opts.funding?.[ev.symbol] || []).filter((f) => f.t <= c.t).at(-1)?.rate ?? null;
+            const decision = sized
+              ? evaluateRisk({
+                  symbol: ev.symbol,
+                  side: pend.side,
+                  plannedLoss: sized.plannedLoss,
+                  equity: equityNow,
+                  positions: openRisk,
+                  pauseNew: false,
+                  corr,
+                  fundingRate: lastRate,
+                })
+              : { ok: false, reasons: ['数量不够'] };
+            if (sized && decision.ok && sized.notional >= spec.minNotional && wallet >= sized.margin + sized.notional * fee) {
+            const qty = sized.qty;
+            const planned = sized.plannedLoss;
+            const margin = sized.margin;
+            const entryFee = sized.notional * fee;
+              wallet -= margin + entryFee;
+              positions.set(ev.symbol, {
                 symbol: ev.symbol,
                 side: pend.side,
-                plannedLoss: sized.plannedLoss,
-                equity: equityNow,
-                positions: openRisk,
-                pauseNew: false,
-                corr,
-                fundingRate: lastRate,
-              })
-            : { ok: false, reasons: ['数量不够'] };
-          if (sized && decision.ok && sized.notional >= spec.minNotional && wallet >= sized.margin + sized.notional * fee) {
-          const qty = sized.qty;
-          const planned = sized.plannedLoss;
-          const margin = sized.margin;
-          const entryFee = sized.notional * fee;
-            wallet -= margin + entryFee;
-            positions.set(ev.symbol, {
-              symbol: ev.symbol,
-              side: pend.side,
-              qty,
-              entry: fill,
-              rawEntry: c.o,
-              stop,
-              target,
-              margin,
-              plannedLoss: planned,
-              openedAt: c.t,
-              signalAt: pend.signalAt,
-              entryFee,
-              slipCash: Math.abs(fill - c.o) * qty,
-              reasons: pend.reasons,
-              barsHeld: 0,
-            });
-            const opened = entryTimes.get(ev.symbol) ?? [];
-            opened.push(c.t);
-            entryTimes.set(ev.symbol, opened);
+                qty,
+                entry: fill,
+                rawEntry: c.o,
+                stop,
+                target,
+                margin,
+                plannedLoss: planned,
+                openedAt: c.t,
+                signalAt: pend.signalAt,
+                entryFee,
+                slipCash: Math.abs(fill - c.o) * qty,
+                reasons: pend.reasons,
+                barsHeld: 0,
+              });
+              const opened = entryTimes.get(ev.symbol) ?? [];
+              opened.push(c.t);
+              entryTimes.set(ev.symbol, opened);
+            }
           }
         }
       }
-    }
 
-    const pos = positions.get(ev.symbol);
-    if (pos) {
-      pos.barsHeld += 1;
-      const hit = intrabarExit(c, pos.side, pos.stop, pos.target);
-      if (hit) closeAt(pos, hit.price, hit.reason, c.t + tf - 1, hit.reason === '止损' ? 'stop' : 'target');
     }
+    for (const ev of frame) {
+      const candles = data[ev.symbol];
+      const c = candles[ev.i];
+      if (!(c.v > 0)) continue;
+      const pos = positions.get(ev.symbol);
+      if (pos) {
+        pos.barsHeld += 1;
+        const hit = intrabarExit(c, pos.side, pos.stop, pos.target);
+        if (hit) closeAt(pos, hit.price, hit.reason, c.t + tf - 1, hit.reason === '止损' ? 'stop' : 'target');
+      }
 
-    if (ev.i >= warmup - 1 && candles[ev.i + 1]) {
-      catchUp(c.t);
-      const all = visible;
-      const held = positions.get(ev.symbol);
-      const decision = strategy.decide({
-        symbol: ev.symbol,
-        candles: all[ev.symbol],
-        all,
-        params: strategy.params,
-        recentEntries: (entryTimes.get(ev.symbol) ?? []).filter((t) => c.t - t < 60 * 60 * 1000),
-        lastExitAt: lastExitAt.get(ev.symbol),
-        position: held
-          ? { side: held.side, entry: held.entry, openedAt: held.openedAt, barsHeld: held.barsHeld }
-          : undefined,
-      });
-      const next = candles[ev.i + 1];
-      if (held && decision.exit && !pending.has(ev.symbol)) {
-        pending.set(ev.symbol, {
-          kind: 'exit',
-          executeAt: next.t,
-          side: held.side,
-          stop: held.stop,
-          target: held.target,
-          reasons: held.reasons,
-          signalAt: c.t + tf,
-          exitReason: decision.exit.reason,
+      if (ev.i >= warmup - 1 && candles[ev.i + 1]) {
+        catchUp(c.t);
+        const all = visible;
+        const held = positions.get(ev.symbol);
+        const decision = strategy.decide({
+          symbol: ev.symbol,
+          candles: all[ev.symbol],
+          all,
+          params: strategy.params,
+          recentEntries: (entryTimes.get(ev.symbol) ?? []).filter((t) => c.t - t < 60 * 60 * 1000),
+          lastExitAt: lastExitAt.get(ev.symbol),
+          position: held
+            ? { side: held.side, entry: held.entry, openedAt: held.openedAt, barsHeld: held.barsHeld }
+            : undefined,
         });
-      } else if (!held && !pending.has(ev.symbol) && decision.entry) {
-        signals.push({ t: c.t + tf, symbol: ev.symbol, side: decision.entry.side });
-        pending.set(ev.symbol, {
-          kind: 'entry',
-          executeAt: next.t,
-          side: decision.entry.side,
-          stop: decision.entry.stop,
-          target: decision.entry.target,
-          stopFrac: decision.entry.stopFrac,
-          targetFrac: decision.entry.targetFrac,
-          reasons: decision.entry.reasons,
-          signalAt: c.t + tf,
-        });
+        const next = candles[ev.i + 1];
+        if (held && decision.exit && !pending.has(ev.symbol)) {
+          pending.set(ev.symbol, {
+            kind: 'exit',
+            executeAt: next.t,
+            side: held.side,
+            stop: held.stop,
+            target: held.target,
+            reasons: held.reasons,
+            signalAt: c.t + tf,
+            exitReason: decision.exit.reason,
+          });
+        } else if (!held && !pending.has(ev.symbol) && decision.entry) {
+          signals.push({ t: c.t + tf, symbol: ev.symbol, side: decision.entry.side });
+          pending.set(ev.symbol, {
+            kind: 'entry',
+            executeAt: next.t,
+            side: decision.entry.side,
+            stop: decision.entry.stop,
+            target: decision.entry.target,
+            stopFrac: decision.entry.stopFrac,
+            targetFrac: decision.entry.targetFrac,
+            reasons: decision.entry.reasons,
+            signalAt: c.t + tf,
+          });
+        }
       }
     }
+    const c = frame[0];
     catchUp(c.t);
     mtm((symbol, fallback) => {
       const last = visible[symbol];
@@ -357,7 +375,7 @@ export function runBacktest(
   if (flatten) {
     for (const pos of [...positions.values()]) {
       const series = data[pos.symbol];
-      const last = series[series.length - 1];
+      const last = series.filter(c => c.v > 0).at(-1)!;
       closeAt(pos, last.c, '样本结束', last.t + tf, 'exit');
     }
     const lastT = equity.length ? equity[equity.length - 1].t : 0;
@@ -446,8 +464,8 @@ export function assessStrategy(
     ...strategy.symbols.map((s) => sliced[s]?.[sliced[s].length - 1]?.t ?? Infinity),
   );
   const fullSig = result.signals.filter((s) => s.t <= cutTime).map((s) => `${s.t}|${s.symbol}|${s.side}`);
-  const cutSig = truncated.signals.map((s) => `${s.t}|${s.symbol}|${s.side}`);
-  const truncationOk = fullSig.join(',') === cutSig.join(',');
+  const cutSig = truncated.signals.filter((s) => s.t <= cutTime).map((s) => `${s.t}|${s.symbol}|${s.side}`);
+  const truncationOk = fullSig.length > 0 && fullSig.join(',') === cutSig.join(',');
 
   const neighborRuns = strategy.neighbors.map((patch) => runBacktest(withParams(strategy, patch), data, opts));
   const stable = neighborRuns.every((r) => sameSign(r.stats.netReturn, result.stats.netReturn));
@@ -470,8 +488,8 @@ export function assessStrategy(
   const checks: CheckItem[] = [
     {
       name: '未来函数截断测试',
-      status: truncationOk ? '通过' : '未通过',
-      detail: truncationOk ? '截掉末段后，重叠区间的信号一致' : '截断后信号不一致',
+      status: !fullSig.length && !cutSig.length ? '部分' : truncationOk ? '通过' : '未通过',
+      detail: !fullSig.length && !cutSig.length ? '没有重叠信号可供核验' : truncationOk ? '截掉末段后，重叠区间的信号一致' : '截断后信号不一致',
     },
     {
       name: '成本已计入手续费、滑点、资金费',
@@ -489,9 +507,9 @@ export function assessStrategy(
       detail: stable ? '邻域参数没有把收益方向翻过来' : '邻域参数改变了收益方向',
     },
     {
-      name: '盲测区间为正',
+      name: '尾段回放区间为正',
       status: blind.length === 0 ? '未通过' : blindPnl > 0 ? '通过' : '未通过',
-      detail: blind.length === 0 ? '盲测区间没有成交' : `后 20% 时间净盈亏 ${blindPnl.toFixed(2)} U`,
+      detail: blind.length === 0 ? '尾段回放区间没有成交' : `开发样本后 20% 时间净盈亏 ${blindPnl.toFixed(2)} U`,
     },
     {
       name: '样本数 ≥ 30',
@@ -517,9 +535,9 @@ export function assessStrategy(
   return { result, doubled, checks };
 }
 
-export function splitOf(time: number, window: { start: number; end: number }): '训练' | '顺序验证' | '盲测' {
+export function splitOf(time: number, window: { start: number; end: number }): '训练' | '顺序验证' | '尾段回放' {
   const span = window.end - window.start;
   if (time < window.start + span * 0.6) return '训练';
   if (time < window.start + span * 0.8) return '顺序验证';
-  return '盲测';
+  return '尾段回放';
 }

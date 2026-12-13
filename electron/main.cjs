@@ -4,6 +4,12 @@ const fs = require('fs');
 const { allowedMarketUrl } = require('./allowlist.cjs');
 
 const isDev = !app.isPackaged;
+const offline = app.commandLine.hasSwitch('paper-offline');
+if (offline) {
+  app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND');
+  app.commandLine.appendSwitch('no-proxy-server');
+}
+if (!app.requestSingleInstanceLock()) app.quit();
 
 function statePath() {
   return path.join(app.getPath('userData'), 'paper-state.json');
@@ -30,6 +36,10 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  if (offline) session.defaultSession.webRequest.onBeforeRequest(
+    { urls: ['https://*/*', 'http://*/*', 'wss://*/*', 'ws://*/*'] },
+    (_details, callback) => callback({ cancel: true })
+  );
   ipcMain.on('win:min', (e) => BrowserWindow.fromWebContents(e.sender)?.minimize());
   ipcMain.on('win:max', (e) => {
     const w = BrowserWindow.fromWebContents(e.sender);
@@ -48,7 +58,9 @@ app.whenReady().then(() => {
   ipcMain.on('state:save', (_e, json) => {
     if (typeof json !== 'string' || json.length > 5_000_000) return;
     fs.mkdirSync(path.dirname(statePath()), { recursive: true });
-    fs.writeFileSync(statePath(), json);
+    const tmp = statePath() + '.tmp';
+    fs.writeFileSync(tmp, json);
+    fs.renameSync(tmp, statePath());
   });
   ipcMain.handle('net:proxy', async (_e, proxy) => {
     try {
@@ -60,7 +72,7 @@ app.whenReady().then(() => {
     }
   });
   ipcMain.handle('net:fetch', async (_e, url) => {
-    if (!allowedMarketUrl(url)) return { ok: false, status: 0, body: 'blocked' };
+    if (offline || !allowedMarketUrl(url)) return { ok: false, status: 0, body: 'blocked' };
     try {
       const res = await net.fetch(url, { method: 'GET', redirect: 'error', credentials: 'omit' });
       const body = await res.text();

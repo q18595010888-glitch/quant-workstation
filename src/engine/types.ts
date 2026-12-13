@@ -60,7 +60,14 @@ export interface FundingPoint {
   rate: number;
 }
 
+export interface FundingHistory {
+  lots: { from: number; qty: number }[];
+  paid: number[];
+  legacyUntil?: number;
+}
+
 export interface Position {
+  settlement?: FundingHistory;
   id: string;
   symbol: string;
   side: Side;
@@ -110,6 +117,7 @@ export interface PaperOrder {
 }
 
 export interface ClosedTrade {
+  settlement?: FundingHistory;
   id: string;
   source: 'paper' | 'backtest';
   strategyId: string;

@@ -76,6 +76,7 @@ export function evaluateRisk(input: {
   pauseNew: boolean;
   corr: (a: string, b: string) => number | null;
   adding?: boolean;
+  hedgeMode?: boolean;
   immediateReverse?: boolean;
   fundingRate?: number | null;
 }): RiskDecision {
@@ -91,7 +92,7 @@ export function evaluateRisk(input: {
   }
   const same = positions.find((p) => p.symbol === symbol && p.side === side);
   const opposite = positions.find((p) => p.symbol === symbol && p.side !== side);
-  if (opposite) reasons.push('已有反向持仓，先平掉再等新的信号');
+  if (opposite && !input.hedgeMode) reasons.push('已有反向持仓，先平掉再等新的信号');
   if (input.adding || same) {
     if (same && same.unrealized < 0) reasons.push('浮亏不加仓');
   }

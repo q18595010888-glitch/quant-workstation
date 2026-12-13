@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { accrueFunding, reducePosition, flattenAll } from '../src/engine/paper';
+import { accrueFunding, reducePosition, flattenAll, ledgerStats, snapFrom, onQuotes } from '../src/engine/paper';
 import { fallbackSpec } from '../src/engine/format';
 import { closePosition, freshAccount, quoteOrder, submitPaper, withPaperCapital, type PaperEnv } from '../src/engine/paper';
 import { allowedMarketUrl } from '../src/engine/allowlist';
@@ -154,5 +154,60 @@ describe('paper orders', () => {
     const text = JSON.stringify(freshAccount());
     expect(text.includes('apiKey')).toBe(false);
     expect(text.includes('secret')).toBe(false);
+  });
+});
+
+
+describe('hedged cross simulation', () => {
+  const symbol = 'NVDAUSDT';
+  const at = (now: number, price = 128.3) => env({ hedgeMode: true,
+    snap: { ...env().snap, now, last: price, ask: price, bid: price } });
+  const order = draft({ autoQty: false, qty: 4 });
+  const start = () => submitPaper(freshAccount(0), order, at(1000)).account;
+
+  it('requires an unambiguous close and preserves the other leg', () => {
+    const both = submitPaper(start(), { ...order, side: 'short', stop: 130, target: 125 }, at(2000)).account;
+    expect(both.positions).toHaveLength(2);
+    expect(closePosition(both, symbol, at(3000)).ok).toBe(false);
+    const [long, short] = both.positions;
+    const closed = closePosition(both, symbol, { ...at(3000), positionId: short.id });
+    expect(closed.account.positions).toEqual([long]);
+    expect(closed.account.trades[0].side).toBe('short');
+  });
+
+  it('reserves shared margin and rejects a different owner', () => {
+    expect(submitPaper(start(), order, { ...at(2000), equity: 100 }).ok).toBe(false);
+    expect(submitPaper(start(), { ...order, strategyId: 'other' }, at(2000)).ok).toBe(false);
+  });
+
+  it('replays late funding across additions, reductions and final close', () => {
+    const added = submitPaper(start(), { ...order, qty: 2 }, at(3000, 128.5)).account;
+    expect(added.positions[0].qty).toBe(6);
+    const trimmed = reducePosition(added, symbol, at(5000)).account;
+    const closed = closePosition(trimmed, symbol, at(7000)).account;
+    const rows = [6000, 4000, 2000, 8000, 4000].map(t => ({ symbol, t, rate: 0.001, markPrice: 100 }));
+    const done = accrueFunding(closed, rows, () => 0);
+    expect(done.wallet - closed.wallet).toBeCloseTo(-1.3);
+    expect(done.trades[1].funding).toBeCloseTo(-0.5);
+    expect(done.trades[0].funding).toBeCloseTo(-0.8);
+    expect(accrueFunding(done, rows, () => 0)).toEqual(done);
+    const stats = ledgerStats(done.trades).get('manual')!;
+    expect(stats.net).toBeCloseTo(done.wallet - freshAccount(0).wallet);
+    expect(stats.drawdown).toBeCloseTo(-stats.net);
+  });
+
+  it('walks visible levels, cancels remainder and enforces FOK limit', () => {
+    const snap = snapFrom(128.29, { ts: 1000, bids: [], asks: [{ price: 128.3, qty: 1 }, { price: 128.6, qty: 2 }] }, 1000);
+    const effect = submitPaper(freshAccount(0), order, env({ snap }));
+    expect(effect.account.orders[0]).toMatchObject({ qty: 4, filledQty: 3, fillPrice: 128.5, status: 'partial' });
+    for (const price of [128, 128.3]) {
+      const fok = submitPaper(freshAccount(0), { ...order, qty: 2, price, type: 'limit', fok: true }, env({ snap }));
+      expect(fok.account.orders[0].status).toBe('canceled');
+    }
+  });
+
+  it('uses the available bid after a stop gap', () => {
+    const effect = onQuotes(start(), { [symbol]: at(2000, 125).snap }, { [symbol]: fallbackSpec(symbol) }, 0);
+    expect(effect.account.trades[0].exit).toBe(125);
   });
 });
