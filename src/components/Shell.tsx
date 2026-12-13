@@ -9,6 +9,7 @@ import { useApp } from './ui';
 const NAV: { id: ViewId; label: string; paths: string }[] = [
   { id: 'overview', label: '总览', paths: '<path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v10h13V10"/>' },
   { id: 'chart', label: '行情', paths: '<path d="M4 19V5"/><path d="M4 19h16"/><path d="M8 15V9"/><path d="M12 17V7"/><path d="M16 13v-3"/>' },
+  { id: 'research', label: '研究中心', paths: 'M12 12L20 6M12 3a9 9 0 1 0 9 9M12 7a5 5 0 1 0 5 5M12 11v2' },
   { id: 'lab', label: '策略实验室', paths: '<path d="M9 3h6"/><path d="M10 3v6l-5.5 9.5A2 2 0 0 0 6.2 21h11.6a2 2 0 0 0 1.7-2.5L14 9V3"/><path d="M7.5 15h9"/>' },
   { id: 'review', label: '复盘', paths: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>' },
   { id: 'trade', label: '交易台', paths: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M3.5 10h17"/><path d="M8 14.5h4"/>' },
@@ -17,6 +18,7 @@ const NAV: { id: ViewId; label: string; paths: string }[] = [
 ];
 
 const TITLES: Record<ViewId, string> = {
+  research: '研究中心',
   overview: '总览',
   chart: '行情',
   lab: '策略实验室',
@@ -53,6 +55,7 @@ export function Shell({ children }: { children: ReactNode }) {
         </div>
         <div className="clock num">{clock.clock}（北京时间）</div>
         <div className="wctl">
+          {desk?.lab && <button onClick={()=>void desk.lab?.({action:'tray'})} title="隐藏到托盘，双击托盘图标恢复" aria-label="隐藏到托盘">⇲</button>}
           <button onClick={() => desk?.minimize?.()} aria-label="最小化">—</button>
           <button onClick={() => desk?.maximize?.()} aria-label="最大化">□</button>
           <button className="x" onClick={() => desk?.close?.()} aria-label="关闭">✕</button>

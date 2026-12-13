@@ -1,3 +1,4 @@
+import { Research } from './components/Research';
 import { useEffect } from 'react';
 import { ChartPage } from './components/ChartPage';
 import { Lab } from './components/Lab';
@@ -36,6 +37,7 @@ export function App() {
 
   const page = {
     overview: <Overview />,
+    research: <Research />,
     chart: <ChartPage />,
     lab: <Lab />,
     review: <Review />,

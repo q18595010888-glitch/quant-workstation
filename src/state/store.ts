@@ -297,7 +297,7 @@ let state: AppState = {
 
 function readHash(): ViewId {
   const id = (location.hash || '').replace('#/', '') as ViewId;
-  const ok: ViewId[] = ['overview', 'chart', 'lab', 'review', 'trade', 'risk', 'settings'];
+  const ok: ViewId[] = ['research', 'overview', 'chart', 'lab', 'review', 'trade', 'risk', 'settings'];
   return ok.includes(id) ? id : 'overview';
 }
 
@@ -310,7 +310,15 @@ export function subscribe(fn: () => void): () => void {
   return () => listeners.delete(fn);
 }
 
+let lastLimits = '';
+function publishLimits(){
+  const {pauseNew,takerFeeBps,slippageBps,maxMargin,leverageMin,leverageMax}=state.settings;
+  const limits={pauseNew,takerFeeBps,slippageBps,maxMargin,leverageMin,leverageMax};
+  const id=JSON.stringify(limits);
+  if(id!==lastLimits){lastLimits=id;desktop()?.labSettings?.(limits);}
+}
 function emit(persist = false) {
+  if(persist || !lastLimits)publishLimits();
   listeners.forEach((fn) => fn());
   if (persist) scheduleSave();
 }
@@ -1532,6 +1540,7 @@ export async function boot() {
   state = { ...state, ready: true };
   emit(false);
   document.body.dataset.ready = '1';
+  publishLimits();
   await applyProxy(state.settings.proxy);
   if (routeReady) {
     void refreshLive();

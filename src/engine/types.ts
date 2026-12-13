@@ -5,7 +5,7 @@ export type OrderType = 'limit' | 'market' | 'stop';
 export type OrderStatus = 'submitted' | 'open' | 'partial' | 'filled' | 'canceled' | 'rejected';
 export type StrategyMode = 'observe' | 'running' | 'research';
 export type LogTag = 'SCAN' | 'SIGNAL' | 'RISK' | 'ORDER';
-export type ViewId = 'overview' | 'chart' | 'lab' | 'review' | 'trade' | 'risk' | 'settings';
+export type ViewId = 'research' | 'overview' | 'chart' | 'lab' | 'review' | 'trade' | 'risk' | 'settings';
 export type DataSource = 'loading' | 'snapshot' | 'live';
 
 export interface Candle {

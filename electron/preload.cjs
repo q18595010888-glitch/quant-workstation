@@ -1,6 +1,8 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('desktop', {
+  lab: cmd => ipcRenderer.invoke('lab:command',cmd),
+  labSettings: settings => ipcRenderer.send('lab:settings',settings),
   minimize: () => ipcRenderer.send('win:min'),
   maximize: () => ipcRenderer.send('win:max'),
   close: () => ipcRenderer.send('win:close'),

@@ -68,12 +68,15 @@ app.whenReady().then(() => {
       if (offline) return { ok: true, route: '离线测试' };
       if (typeof proxy !== 'string') throw Error('代理格式无效');
       const ses = session.defaultSession;
+      let rules = {mode: 'system'};
       if (proxy) {
         const url = new URL(proxy);
         if (!['http:', 'https:', 'socks5:'].includes(url.protocol) || url.username || url.password ||
             url.search || url.hash || (url.pathname && url.pathname !== '/')) throw Error('请填写不带账号密码的代理地址');
-        await ses.setProxy({ mode: 'fixed_servers', proxyRules: url.protocol + '//' + url.host });
-      } else await ses.setProxy({ mode: 'system' });
+        rules = { mode: 'fixed_servers', proxyRules: url.protocol + '//' + url.host };
+      }
+      await ses.setProxy(rules);
+      await research(rules);
       const route = await ses.resolveProxy('wss://fstream.binance.com/public/stream');
       return { ok: true, route: (proxy ? '手动' : '系统') + (route.startsWith('DIRECT') ? '直连或 VPN 隧道' : '代理') };
     } catch (err) {
@@ -93,7 +96,7 @@ app.whenReady().then(() => {
   ipcMain.handle('app:paths', () => ({
     userData: app.getPath('userData'),
   }));
-  createWindow();
+  const research = require('./research.cjs')(createWindow(), offline, isDev);
 });
 
 app.on('window-all-closed', () => {

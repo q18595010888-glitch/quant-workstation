@@ -7,6 +7,8 @@ let hostIndex = 0;
 const deadHosts = new Set<string>();
 
 export interface DesktopBridge {
+  lab?: (cmd: Record<string,unknown>)=>Promise<any>;
+  labSettings?: (settings:import('../research/core').Limits)=>void;
   fetchMarket?: (url: string) => Promise<{ ok: boolean; status: number; body: string }>;
   setProxy?: (url: string) => Promise<{ ok: boolean; error?: string; route?: string }>;
   loadState?: () => string | null;
