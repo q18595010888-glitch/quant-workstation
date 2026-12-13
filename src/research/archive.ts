@@ -43,6 +43,16 @@ export async function openArchive() {
       });
       Object.assign(snapshot, next);
     },
+    async scan(start: number, end: number, visit: (row: Row) => void, cancel: () => boolean) {
+      const index = () => db.transaction('blocks').objectStore('blocks').index('at');
+      const keys = await request(index().getAllKeys(IDBKeyRange.bound(start, end, false, true)));
+      for (const key of keys) {
+        if (cancel()) throw Error('回放中止');
+        const { zip } = await request(db.transaction('blocks').objectStore('blocks').get(key));
+        const text = await new Response(zip.stream().pipeThrough(new DecompressionStream('gzip'))).text();
+        for (const row of JSON.parse(text)) visit(row);
+      }
+    },
     async replay(start: number, symbol: string) {
       const range = IDBKeyRange.bound(start, start + 60000, false, true);
       const blocks = await request(db.transaction('blocks').objectStore('blocks').index('at').getAll(range, 100));

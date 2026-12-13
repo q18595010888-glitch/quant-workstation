@@ -17,6 +17,12 @@ import { accrueFunding, type MarketSnap } from '../engine/paper';
 import { marketGet, parseExchangeInfo, parseTickers, fetchFunding } from '../engine/market';
 import type { SymbolSpec } from '../engine/types';
 
+import { Monitor, Replay, reserved, type Analysis } from './analysis';
+let monitor = new Monitor();
+let board: Analysis['board'],
+  busy = false,
+  error = '',
+  nextRun = 0;
 const host = (window as any).labHost;
 const clock = new ExchangeClock();
 const started = Date.now();
@@ -66,6 +72,8 @@ function accept(q: Quote) {
   const id = key(q.symbol, q.venue);
   const prev = quotes.get(id);
   if (prev && q.event && prev.event >= q.event) return;
+  q.calibrated = !!clock.sample;
+  monitor.add(q);
   quotes.set(id, q);
   buffer(q);
   if (
@@ -241,11 +249,48 @@ async function flush() {
       trials.map((t) => t.account),
     );
     persisted += batch.length;
+    if (!stopped && db.snapshot.rows && Date.now() >= nextRun) {
+      nextRun = Date.now() + 60000;
+      void analyze(Date.now() + 1);
+    }
   } catch (e) {
     fault = '写入失败，采集已暂停 ' + String(e);
   } finally {
     writing = false;
     if (fault) halt();
+  }
+}
+async function analyze(end: number) {
+  if (busy || stopped) return;
+  const start = end - 600000;
+  if (reserved(start) || reserved(end - 1)) {
+    board = undefined;
+    error = '2027 年 1 月为保留期，暂停回放';
+    return;
+  }
+  busy = true;
+  error = '';
+  const run = new Replay(limits.takerFeeBps, limits.slippageBps);
+  try {
+    await db.scan(
+      start,
+      end,
+      (r) => run.add(r),
+      () => stopped,
+    );
+    board = {
+      start,
+      end,
+      rows: run.rows,
+      excluded: run.excluded,
+      fee: run.fee,
+      slip: run.slip,
+      results: run.results(),
+    };
+  } catch (e) {
+    error = '回放失败 ' + String(e);
+  } finally {
+    busy = false;
   }
 }
 function report() {
@@ -265,6 +310,14 @@ function report() {
     fault,
     funding,
     status,
+    analysis: {
+      ...monitor.summary(universe),
+      rtt: clock.sample?.rtt,
+      offset: clock.sample?.offset,
+      board,
+      busy,
+      error,
+    },
     calibrated: Boolean(clock.sample),
     paused: limits.pauseNew,
     universe,
@@ -285,6 +338,10 @@ host.hear(async (cmd: any) => {
     limits = cmd.settings;
     if (limits.pauseNew) for (const t of trials) t.pending.clear();
   }
+  if (cmd.action === 'analyze') {
+    nextRun = Date.now() + 60000;
+    void analyze(cmd.end || Date.now() + 1);
+  }
   if (cmd.action === 'trial' && !fault && trials[cmd.index]) trials[cmd.index].switch(cmd.on === true);
   if (cmd.action === 'replay') {
     try {
@@ -296,6 +353,7 @@ host.hear(async (cmd: any) => {
   }
   if (cmd.action === 'reconnect' && !fault && !stopped) {
     halt();
+    monitor = new Monitor();
     flows.clear();
     marks.clear();
     quotes.clear();

@@ -6,7 +6,10 @@ import type { PaperAccount } from '../engine/types';
 import './research.css';
 
 type Trial = Pick<PaperAccount, 'positions' | 'wallet' | 'trades'> & { run: boolean; note: string };
+import { AnalysisPanel } from './AnalysisPanel';
+import type { Analysis } from '../research/analysis';
 type Data = {
+  analysis: Analysis;
   now: number;
   first: number;
   last: number;
@@ -40,7 +43,7 @@ type Info = {
 const fmt = (n?: number, d = 2) =>
   n == null || !Number.isFinite(n) ? '—' : n.toLocaleString('en-US', { maximumFractionDigits: d });
 const time = (t: number) => (t ? new Date(t).toLocaleTimeString('zh-CN', { hour12: false }) : '—');
-const labels = ['价差雷达', '订单流', '策略对照', '存储与回放'];
+const labels = ['价差雷达', '订单流', '策略对照', '存储与回放', '延迟与领先', '五档深度', '研究排行榜'];
 const lab = desktop()?.lab;
 export function Research() {
   const [info, set] = useState<Info>(),
@@ -144,6 +147,16 @@ export function Research() {
               {info?.active ? '正在打开本地数据库…' : '先选择数据目录，再启动采集。原交易台不受影响。'}
             </div>
           ) : null}
+          {d && tab >= 4 && (
+            <AnalysisPanel
+              tab={tab}
+              data={d.analysis}
+              quotes={d.quotes}
+              now={d.now}
+              flow={d.flow}
+              run={(end) => command('analyze', { end })}
+            />
+          )}
           {d && tab === 0 && (
             <>
               <div className="sources">

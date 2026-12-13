@@ -1,6 +1,6 @@
 {
   "name": "quant-workstation",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "description": "量化工作台：币安 U 本位模拟盘。不下实盘、不下测试网。",
   "main": "electron/main.cjs",

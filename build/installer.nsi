@@ -2,8 +2,8 @@ Unicode true
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 !include "MUI2.nsh"
-Name "量化工作台 · 模拟版 0.4.0"
-OutFile "..\release\QuantWorkstationPaper-0.4.0-Setup-x64.exe"
+Name "量化工作台 · 模拟版 0.5.0"
+OutFile "..\release\QuantWorkstationPaper-0.5.0-Setup-x64.exe"
 !include "FileFunc.nsh"
 InstallDir "$PROFILE\QuantWorkstationPaper"
 Function .onInit
@@ -54,7 +54,7 @@ Section
   CreateShortcut "$SMPROGRAMS\量化工作台 模拟版.lnk" "$INSTDIR\QuantWorkstationPaper.exe"
   CreateShortcut "$DESKTOP\量化工作台 模拟版.lnk" "$INSTDIR\QuantWorkstationPaper.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\QuantWorkstationPaper" "DisplayName" "量化工作台 模拟版"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\QuantWorkstationPaper" "DisplayVersion" "0.4.0"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\QuantWorkstationPaper" "DisplayVersion" "0.5.0"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\QuantWorkstationPaper" "DisplayIcon" "$INSTDIR\QuantWorkstationPaper.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\QuantWorkstationPaper" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   done:

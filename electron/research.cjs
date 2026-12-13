@@ -159,6 +159,8 @@ function research(win, offline, dev) {
       app.setLoginItemSettings({ openAtLogin: !!cmd.on });
       startup = app.getLoginItemSettings().openAtLogin;
     }
+    if (action === 'analyze' && ready && Number.isSafeInteger(cmd.end) && cmd.end >= 0 && cmd.end <= Date.now())
+      send({ action, end: cmd.end });
     if (action === 'trial' && ready && [0, 1].includes(cmd.index))
       send({ action, index: cmd.index, on: cmd.on === true });
     if (action === 'replay' && ready && Number.isSafeInteger(cmd.start) && /^[A-Z0-9]{2,30}$/.test(cmd.symbol)) {

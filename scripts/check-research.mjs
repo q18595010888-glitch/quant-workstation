@@ -41,9 +41,20 @@ try {
     assert.ok(d.paused);
   }
   assert.ok(d?.rows > 0);
+  assert.ok(d.analysis.board?.rows > 0);
+  if(n>=15) assert.ok(d.analysis.board.end-d.started>60000);
+  console.log('Auto replay elapsed ms',d.analysis.board.end-d.started);
   assert.deepEqual(errors, []);
-  for (const name of ['订单流', '策略对照', '存储与回放'])
+  for (const name of ['订单流', '策略对照', '存储与回放', '延迟与领先', '五档深度', '研究排行榜'])
     await page.locator('.research .tabs button').filter({ hasText: name }).click({ timeout: 5000 });
+  assert.ok(d.analysis.latency.some((x) => x.n > 0));
+  assert.ok(d.quotes.some((q) => q.levels?.length === 5));
+  await page.locator('[data-recompute]').click({ timeout: 5000 });
+  await page.waitForTimeout(1500);
+  const analysis = (await cmd('state')).data.analysis;
+  assert.ok(analysis.board?.results.length > 0, analysis.error);
+  assert.ok((await page.locator('[data-ranking] tbody tr').count()) > 0);
+  console.log('Analysis passed', analysis.latency.length, analysis.board.rows, analysis.board.results.length);
   const result = await cmd('replay', { start: Date.now() - 60000, symbol: 'BTCUSDT' });
   console.log('Replay', result.replay?.length);
   assert.ok(result.replay.length > 0);

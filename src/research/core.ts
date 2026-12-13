@@ -5,6 +5,8 @@ import { freshAccount, markToMarket, onQuotes, submitPaper, type MarketSnap } fr
 export const coins = ['BTCUSDT', 'ETHUSDT'];
 export const venues = ['币安永续', '币安现货', 'OKX 现货', 'Bybit 现货', 'Coinbase USD'];
 export type Quote = {
+  calibrated?: boolean;
+  levels?: [number, number][]; // bid and ask notional per level, best first
   symbol: string;
   venue: number;
   bid: number;
@@ -65,7 +67,25 @@ export function parseQuote(venue: number, msg: any, received: number): Quote | n
     !Number.isSafeInteger(+event)
   )
     return null;
-  return { symbol, venue, bid, ask, bidQty, askQty, event: +event, received };
+  const quote: Quote = { symbol, venue, bid, ask, bidQty, askQty, event: +event, received };
+  if (venue === 0 && d.b.length >= 5 && d.a.length >= 5) {
+    const levels: [number, number][] = [];
+    let lastBid = Infinity,
+      lastAsk = 0;
+    for (let i = 0; i < 5; i++) {
+      const bp = Number(d.b[i]?.[0]),
+        ap = Number(d.a[i]?.[0]);
+      const left = bp * Number(d.b[i]?.[1]),
+        right = ap * Number(d.a[i]?.[1]);
+      if (!(bp > 0 && bp < lastBid && ap > lastAsk && left > 0 && right > 0 && Number.isFinite(left + right)))
+        return quote;
+      levels.push([left, right]);
+      lastBid = bp;
+      lastAsk = ap;
+    }
+    quote.levels = levels;
+  }
+  return quote;
 }
 export function parseTrade(msg: any, received: number): Print | null {
   const d = msg?.data ?? msg;
@@ -98,8 +118,11 @@ export class Flow {
     this.cvd += (t.buy ? 1 : -1) * t.amount;
     return true;
   }
-  stats(now: number) {
+  prune(now: number) {
     while (this.rows.length && this.rows[0].event < now - 60_000) this.rows.shift();
+  }
+  stats(now: number) {
+    this.prune(now);
     let buy = 0,
       sell = 0,
       largest = 0,
