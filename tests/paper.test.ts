@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { accrueFunding, reducePosition, flattenAll } from '../src/engine/paper';
 import { fallbackSpec } from '../src/engine/format';
 import { closePosition, freshAccount, quoteOrder, submitPaper, withPaperCapital, type PaperEnv } from '../src/engine/paper';
 import { allowedMarketUrl } from '../src/engine/allowlist';
@@ -35,6 +36,37 @@ function draft(over: Partial<DraftOrder> = {}): DraftOrder {
 }
 
 describe('paper orders', () => {
+  it.each(['long', 'short'] as const)('reconciles %s funding, reducing and flattening', (side) => {
+    const initial = freshAccount(1_000);
+    const settings = env({ slippage: 0.0002, takerFee: 0.0007 });
+    const order = draft(side === 'long' ? {} : { side, stop: 130, target: 120 });
+    const opened = submitPaper(initial, order, settings).account;
+    const position = opened.positions[0];
+    const events = [{ symbol: position.symbol, t: 2_000, rate: 0.001, markPrice: 130 }];
+    const funded = accrueFunding(opened, events, () => 90);
+    const expected = position.qty * 0.13 * (side === 'long' ? -1 : 1);
+    expect(funded.wallet - opened.wallet).toBeCloseTo(expected, 8);
+    expect(accrueFunding(funded, events, () => 90)).toEqual(funded);
+    const reduced = reducePosition(funded, position.symbol, env({
+      ...settings, snap: { ...settings.snap, now: 3_000 },
+    })).account;
+    const part = reduced.trades[0];
+    expect(part.funding).toBeCloseTo(expected * part.qty / position.qty, 8);
+    expect(part.slippage).toBeGreaterThan(position.slippage * part.qty / position.qty);
+    const done = flattenAll(reduced, () => 129, 4_000, settings.slippage, 'test', settings.takerFee).account;
+    expect(done.trades).toHaveLength(2);
+    expect(done.trades.reduce((v, t) => v + t.funding, 0)).toBeCloseTo(expected, 8);
+    expect(done.trades.reduce((v, t) => v + t.fee - t.exit * t.qty * 0.0007, 0)).toBeCloseTo(position.entryFee, 8);
+    expect(done.trades.reduce((v, t) => v + t.pnl, 0)).toBeCloseTo(done.wallet - initial.wallet, 8);
+  });
+
+  it('rejects unknown routes and non-market query parameters', () => {
+    const base = 'https://fapi.binance.com/fapi/v1/';
+    expect(allowedMarketUrl(base + 'unknown')).toBe(false);
+    expect(allowedMarketUrl(base + 'depth?signature=sample')).toBe(false);
+    expect(allowedMarketUrl(base + 'fundingRate?symbol=BTCUSDT&startTime=1&endTime=2&limit=1000')).toBe(true);
+  });
+
   it('opens from stop distance at 1x when cash can hold the size, and rejects an immediate opposite', () => {
     const first = submitPaper(freshAccount(1_000), draft(), env());
     expect(first.ok).toBe(true);

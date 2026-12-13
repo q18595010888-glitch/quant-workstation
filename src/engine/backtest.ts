@@ -108,7 +108,7 @@ function fundingPnl(points: FundingPoint[] | undefined, side: Side, qty: number,
   let pnl = 0;
   for (const p of points) {
     if (p.t > from && p.t <= to) {
-      const pay = qty * mark * p.rate;
+      const pay = qty * (p.markPrice ?? mark) * p.rate;
       pnl += side === 'long' ? -pay : pay;
     }
   }
@@ -475,8 +475,8 @@ export function assessStrategy(
     },
     {
       name: '成本已计入手续费、滑点、资金费',
-      status: hasFunding ? '通过' : '部分',
-      detail: hasFunding ? '吃单费、滑点和资金费都计进了逐笔盈亏' : '手续费与滑点已计入；这段没有资金费记录，资金费按 0',
+      status: '部分',
+      detail: hasFunding ? '已计入手续费、滑点及已取得的资金费，未验证结算覆盖，缺少标记价时用估值价' : '手续费与滑点已计入；这段没有资金费记录，资金费按 0',
     },
     {
       name: '双倍成本仍为正',

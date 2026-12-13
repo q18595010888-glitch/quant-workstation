@@ -10,15 +10,17 @@ function allowedMarketUrl(url) {
     return false;
   }
   if (u.protocol !== 'https:') return false;
-  const p = u.pathname.toLowerCase();
-  const hostOk =
-    (u.host === 'fapi.binance.com' && p.startsWith('/fapi/v1/')) ||
-    (u.host === 'www.binance.com' &&
-      (p.startsWith('/fapi/v1/') || p.startsWith('/bapi/futures/v1/friendly/future/common/brackets')));
-  if (!hostOk) return false;
-  const banned = ['order', 'batchorders', 'leverage', 'margintype', 'positionmargin', 'listenkey', 'userdata'];
-  if (banned.some((b) => p.includes(b))) return false;
   if (u.username || u.password) return false;
+  if (u.host !== 'fapi.binance.com' && u.host !== 'www.binance.com') return false;
+  const paths = ['/fapi/v1/ping', '/fapi/v1/exchangeInfo', '/fapi/v1/klines',
+    '/fapi/v1/ticker/24hr', '/fapi/v1/depth', '/fapi/v1/fundingRate'];
+  if (u.host === 'www.binance.com') paths.push('/bapi/futures/v1/friendly/future/common/brackets');
+  if (!paths.includes(u.pathname)) return false;
+  let valid = true;
+  u.searchParams.forEach((_, key) => {
+    if (!['symbol', 'interval', 'limit', 'startTime', 'endTime'].includes(key)) valid = false;
+  });
+  if (!valid) return false;
   return true;
 }
 

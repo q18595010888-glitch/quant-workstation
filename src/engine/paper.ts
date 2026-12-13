@@ -404,6 +404,7 @@ function fillOpen(
               margin: p.margin + margin,
               plannedLoss: p.plannedLoss + plannedLoss,
               entryFee: p.entryFee + fee,
+              slippage: p.slippage + pos.slippage,
               stop: pos.stop,
               target: pos.target,
               leverage: pos.leverage,
@@ -431,17 +432,17 @@ export function closePosition(account: PaperAccount, symbol: string, env: PaperE
   if (!pos) return { account, logs, audit, ok: false, message: '没有这个持仓' };
   const raw = pos.side === 'long' ? env.snap.bid ?? env.snap.last : env.snap.ask ?? env.snap.last;
   const fill = roundToTick(pos.side === 'long' ? raw * (1 - env.slippage) : raw * (1 + env.slippage), env.spec.tickSize);
-  return applyClose(account, pos, fill, reason, env.snap.now, logs, audit, env.takerFee ?? TAKER_FEE);
+  return applyClose(account, pos, fill, reason, env.snap.now, logs, audit, env.takerFee ?? TAKER_FEE, raw);
 }
 
-export function flattenAll(account: PaperAccount, priceOf: (symbol: string, side: Side) => number, now: number, slippage: number, reason: string): PaperEffect {
+export function flattenAll(account: PaperAccount, priceOf: (symbol: string, side: Side) => number, now: number, slippage: number, reason: string, takerFee = TAKER_FEE): PaperEffect {
   let next = account;
   const logs: LogLine[] = [];
   const audit: AuditRow[] = [];
   for (const pos of account.positions) {
     const raw = priceOf(pos.symbol, pos.side);
     const fill = pos.side === 'long' ? raw * (1 - slippage) : raw * (1 + slippage);
-    const effect = applyClose(next, pos, fill, reason, now, [], [], TAKER_FEE);
+    const effect = applyClose(next, pos, fill, reason, now, [], [], takerFee, raw);
     next = effect.account;
     logs.push(...effect.logs);
     audit.push(...effect.audit);
@@ -459,6 +460,7 @@ function applyClose(
   logs: LogLine[],
   audit: AuditRow[],
   takerFee = TAKER_FEE,
+  exitReference = fill,
 ): PaperEffect {
   const exitFee = Math.abs(fill * pos.qty) * takerFee;
   const gross = (pos.side === 'long' ? fill - pos.entry : pos.entry - fill) * pos.qty;
@@ -479,7 +481,7 @@ function applyClose(
     closedAt: now,
     fee: pos.entryFee + exitFee,
     funding: pos.funding,
-    slippage: pos.slippage,
+    slippage: pos.slippage + Math.abs(fill - exitReference) * pos.qty,
     pnl,
     plannedLoss: pos.plannedLoss,
     exitReason: reason,
@@ -541,9 +543,13 @@ export function reducePosition(account: PaperAccount, symbol: string, env: Paper
   const fill = roundToTick(pos.side === 'long' ? raw * (1 - env.slippage) : raw * (1 + env.slippage), env.spec.tickSize);
   const half = floorToStep(pos.qty / 2, env.spec.stepSize);
   if (!(half >= env.spec.minQty) || pos.qty - half < env.spec.minQty) {
-    return applyClose(account, pos, fill, '减仓', env.snap.now, logs, audit, env.takerFee ?? TAKER_FEE);
+    return applyClose(account, pos, fill, '减仓', env.snap.now, logs, audit, env.takerFee ?? TAKER_FEE, raw);
   }
   const portion = half / pos.qty;
+  // 入场费与资金现金流已记入钱包，减仓仅在成交记录和剩余仓位间分摊。
+  const allocatedFee = pos.entryFee * portion;
+  const allocatedFunding = pos.funding * portion;
+  const allocatedSlip = pos.slippage * portion;
   const exitFee = Math.abs(fill * half) * (env.takerFee ?? TAKER_FEE);
   const gross = (pos.side === 'long' ? fill - pos.entry : pos.entry - fill) * half;
   const released = pos.margin * portion;
@@ -561,10 +567,10 @@ export function reducePosition(account: PaperAccount, symbol: string, env: Paper
     signalAt: pos.signalAt,
     openedAt: pos.openedAt,
     closedAt: env.snap.now,
-    fee: exitFee,
-    funding: 0,
-    slippage: Math.abs(fill - raw) * half,
-    pnl: gross - exitFee,
+    fee: allocatedFee + exitFee,
+    funding: allocatedFunding,
+    slippage: allocatedSlip + Math.abs(fill - raw) * half,
+    pnl: gross - exitFee - allocatedFee + allocatedFunding,
     plannedLoss: pos.plannedLoss * portion,
     exitReason: '减仓',
     reasons: pos.reasons,
@@ -581,6 +587,9 @@ export function reducePosition(account: PaperAccount, symbol: string, env: Paper
             ...p,
             qty: p.qty - half,
             margin: p.margin - released,
+            entryFee: p.entryFee - allocatedFee,
+            funding: p.funding - allocatedFunding,
+            slippage: p.slippage - allocatedSlip,
             plannedLoss: p.plannedLoss * (1 - portion),
             reduced: true,
           }
@@ -718,20 +727,20 @@ export function onQuotes(
     const reason = hitStop ? '止损' : '止盈';
     const raw = hitStop ? pos.stop : pos.target;
     const fill = pos.side === 'long' ? raw * (1 - slippage) : raw * (1 + slippage);
-    const effect = applyClose(next, pos, roundToTick(fill, spec.tickSize), reason, snap.now, logs, audit, limits.takerFee ?? TAKER_FEE);
+    const effect = applyClose(next, pos, roundToTick(fill, spec.tickSize), reason, snap.now, logs, audit, limits.takerFee ?? TAKER_FEE, raw);
     next = effect.account;
   }
   return { account: next, logs, audit, ok: true, message: '' };
 }
 
-export function accrueFunding(account: PaperAccount, events: { symbol: string; t: number; rate: number }[], markOf: (symbol: string) => number): PaperAccount {
+export function accrueFunding(account: PaperAccount, events: { symbol: string; t: number; rate: number; markPrice?: number }[], markOf: (symbol: string) => number): PaperAccount {
   let wallet = account.wallet;
   const positions = account.positions.map((pos) => {
     let funding = pos.funding;
     let until = pos.fundingAppliedUntil ?? pos.openedAt;
     for (const ev of events) {
       if (ev.symbol !== pos.symbol || ev.t <= until || ev.t < pos.openedAt) continue;
-      const pay = pos.qty * markOf(pos.symbol) * ev.rate;
+      const pay = pos.qty * (ev.markPrice ?? markOf(pos.symbol)) * ev.rate;
       const pnl = pos.side === 'long' ? -pay : pay;
       funding += pnl;
       wallet += pnl;

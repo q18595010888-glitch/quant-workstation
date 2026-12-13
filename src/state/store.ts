@@ -49,6 +49,7 @@ import type {
   DataSource,
   DepthBook,
   DraftOrder,
+  FundingPoint,
   LogLine,
   PaperAccount,
   StrategyMode,
@@ -112,13 +113,13 @@ export interface AppState {
   notes: Record<string, Note>;
   toast: string | null;
   clock: number;
-  secretMeta: Record<string, { saved: boolean; last4: string }>;
+  manualObserve: string[];
   marketEpoch: number;
   settingsSection: string;
 }
 
 const candleBook = new Map<string, Candle[]>();
-const fundingBook = new Map<string, { t: number; rate: number }[]>();
+const fundingBook = new Map<string, FundingPoint[]>();
 const scanned = new Map<string, number>();
 const observeEntries = new Map<string, number[]>();
 const lastTakeProfit = new Map<string, { side: 'long' | 'short'; t: number }>();
@@ -209,7 +210,7 @@ let state: AppState = {
   notes: {},
   toast: null,
   clock: Date.now(),
-  secretMeta: {},
+  manualObserve: [],
   marketEpoch: 0,
   settingsSection: '外观与显示',
 };
@@ -254,6 +255,7 @@ function saveNow() {
     logs: state.logs.slice(0, 300),
     audit: state.audit.slice(0, 400),
     modes: state.modes,
+    manualObserve: state.manualObserve,
     paramOverrides: state.paramOverrides,
     review: state.review,
     notes: state.notes,
@@ -275,12 +277,17 @@ function hydrate(raw: string | null) {
     const data = JSON.parse(raw) as Partial<AppState> & { v?: number; settings?: Settings };
     if (!data || data.v !== 1) return;
     const review = sanitizeReview(data.review);
+    // 旧账本没有保存手动标志，保守地保留已有的观察选择。
+    const manualObserve = STRATEGIES.filter((s) => s.defaultMode === 'running' &&
+      (Array.isArray(data.manualObserve) ? data.manualObserve.includes(s.id) : data.modes?.[s.id] === 'observe')
+    ).map((s) => s.id);
     const paramOverrides = sanitizeOverrides(data.paramOverrides);
     const saved = data as { deletedIds?: unknown; imports?: unknown; modes?: Record<string, StrategyMode> };
     deletedIds = sanitizeDeletedIds(saved.deletedIds);
     importedSpecs = readImportList(saved.imports);
     replaceImported(importedSpecs.map(compileStrategy));
     const modes = modesFromReview(review);
+    for (const id of manualObserve) modes[id] = 'observe';
     for (const spec of importedSpecs) modes[spec.id] = saved.modes?.[spec.id] === 'running' ? 'running' : 'observe';
     const known = everyStrategy().some((s) => s.id === data.labId && !deletedIds.includes(s.id));
     state = {
@@ -295,6 +302,7 @@ function hydrate(raw: string | null) {
       account: data.account || state.account,
       logs: data.logs || [],
       audit: data.audit || [],
+      manualObserve,
       modes,
       paramOverrides,
       review,
@@ -307,7 +315,7 @@ function hydrate(raw: string | null) {
 }
 
 export function candlesOf(symbol: string, tf: Timeframe): Candle[] {
-  if (tf === '1d') return aggregate(candleBook.get(`${symbol}|4h`) || candleBook.get(`${symbol}|1h`) || [], TF_MS['1d']);
+  if (tf === '1d' && !candleBook.get(`${symbol}|1d`)?.length) return aggregate(candleBook.get(`${symbol}|4h`) || candleBook.get(`${symbol}|1h`) || [], TF_MS['1d']);
   return candleBook.get(`${symbol}|${tf}`) || [];
 }
 
@@ -390,7 +398,7 @@ export function setView(view: ViewId) {
 }
 
 export function setChartSymbol(chartSymbol: string) {
-  patch({ chartSymbol, view: 'chart' }, true);
+  patch({ chartSymbol, depth: null, view: 'chart' }, true);
   location.hash = '/chart';
   void refreshDepth(chartSymbol);
   void ensureKlines(chartSymbol, '4h');
@@ -405,7 +413,9 @@ export function toggleWatch(symbol: string) {
 
 export function updateSettings(partial: Partial<Settings>) {
   const settings = { ...state.settings, ...partial };
-  patch({ settings }, true);
+  const changed = settings.takerFeeBps !== state.settings.takerFeeBps ||
+    settings.slippageBps !== state.settings.slippageBps;
+  patch({ settings, ...(changed ? { lab: {} } : {}) }, true);
   if (partial.proxy != null) void desktop()?.setProxy?.(settings.proxy);
 }
 
@@ -441,7 +451,9 @@ export function restoreStrategy(id: string) {
   deletedIds = deletedIds.filter((item) => item !== id);
   const modes = { ...state.modes, [id]: strat.role === 'filter' ? state.modes[id] || 'observe' : 'observe' };
   const toast = `已放回「${strat.name}」。先保持观察，不会马上开新仓。`;
-  patch({ modes, labId: id, toast }, true);
+  const manualObserve = strat.role !== 'filter' && strat.defaultMode === 'running'
+    ? [...new Set([...state.manualObserve, id])] : state.manualObserve;
+  patch({ manualObserve, modes, labId: id, toast }, true);
   window.setTimeout(() => {
     if (state.toast === toast) patch({ toast: null });
   }, 3200);
@@ -458,9 +470,8 @@ export function importStrategyFile(text: string) {
   deletedIds = deletedIds.filter((id) => id !== parsed.spec.id);
   replaceImported(importedSpecs.map(compileStrategy));
   const modes = { ...state.modes };
-  if (index < 0) modes[parsed.spec.id] = 'observe';
-  else if (modes[parsed.spec.id] !== 'running') modes[parsed.spec.id] = 'observe';
-  const message = index >= 0 ? `已更新「${parsed.spec.name}」。` : `已导入「${parsed.spec.name}」。默认只观察，不会开模拟仓。`;
+  modes[parsed.spec.id] = 'observe';
+  const message = `已${index >= 0 ? '更新' : '导入'}「${parsed.spec.name}」。默认只观察，不会开模拟仓。`;
   patch({ modes, labId: parsed.spec.id, view: 'lab', toast: message }, true);
   location.hash = '/lab';
   window.setTimeout(() => {
@@ -480,12 +491,17 @@ export function rerunLab() {
   }
   runOne(state.labId);
   emit(false);
-  toast('回测已按当前 K 线和滑点重算');
+  toast('回测已按收盘数据和当前费用设置重算');
 }
 
 export function setMode(id: string, mode: StrategyMode) {
   const strat = strategyById(id);
-  if (strat?.abandoned && mode === 'running') {
+  if (!strat) return;
+  if (strat.id === 'm1_break' && mode === 'running') {
+    toast('1 分钟高低突破仅供观察');
+    return;
+  }
+  if (strat.abandoned && mode === 'running') {
     patch({ toast: '这套回测后应放弃，不能在模拟盘开仓' });
     return;
   }
@@ -493,7 +509,9 @@ export function setMode(id: string, mode: StrategyMode) {
     patch({ toast: '研究中的策略只能回测，不能在模拟盘开仓' });
     return;
   }
-  patch({ modes: { ...state.modes, [id]: mode } }, true);
+  const manualObserve = state.manualObserve.filter((key) => key !== id);
+  if (mode === 'observe' && !strat.imported) manualObserve.push(id);
+  patch({ manualObserve, modes: { ...state.modes, [id]: mode } }, true);
 }
 
 export function openReview(key: string) {
@@ -563,6 +581,7 @@ export function flatten(pause: boolean) {
     Date.now(),
     slippage(),
     pause ? '停止并平掉模拟仓' : '全部平仓',
+    paperLimits().takerFee,
   );
   if (pause) state = { ...state, settings: { ...state.settings, pauseNew: true } };
   pushEffects(effect.logs, effect.audit, effect.account, effect.message);
@@ -683,6 +702,10 @@ async function loadSnapshot() {
   };
 }
 
+function closedCandles(symbol: string, tf: Timeframe, now = Date.now()) {
+  return candlesOf(symbol, tf).filter((c) => c.t + TF_MS[tf] <= now);
+}
+
 function barsOf(strat: Strategy): number {
   let n = 0;
   for (const symbol of strat.symbols) n += candlesOf(symbol, strat.timeframe).length;
@@ -694,16 +717,16 @@ function runOne(id: string) {
   const strat = found ? liveStrategy(found) : undefined;
   if (!strat || strat.role === 'filter' || skipUiBacktest(strat, barsOf(strat))) return;
   const data: Record<string, Candle[]> = {};
-  for (const s of strat.symbols) data[s] = candlesOf(s, strat.timeframe);
+  for (const s of strat.symbols) data[s] = closedCandles(s, strat.timeframe);
   if (Object.values(data).every((rows) => rows.length < 30)) return;
-  const funding: Record<string, { t: number; rate: number }[]> = {};
+  const funding: Record<string, FundingPoint[]> = {};
   for (const s of strat.symbols) {
     const f = fundingBook.get(s);
     if (f) funding[s] = f;
   }
   const specs = Object.fromEntries(strat.symbols.map((s) => [s, specOf(s)]));
   try {
-    const pack = assessStrategy(strat, data, { specs, funding, slippage: slippage() });
+    const pack = assessStrategy(strat, data, { specs, funding, slippage: slippage(), fee: paperLimits().takerFee });
     state = { ...state, lab: { ...state.lab, [id]: pack } };
   } catch (err) {
     console.error(err);
@@ -732,14 +755,13 @@ function scan(trade: boolean, only?: { symbol: string; tf: Timeframe }) {
     if (strat.role === 'filter') continue;
     if (only && strat.timeframe !== only.tf) continue;
     const live = liveStrategy(strat);
-    const mode = state.modes[strat.id] || 'running';
+    const mode = state.modes[strat.id] ?? strat.defaultMode;
     const tf = TF_MS[strat.timeframe];
     for (const symbol of strat.symbols) {
       if (only && symbol !== only.symbol) continue;
-      const cs = candlesOf(symbol, strat.timeframe);
-      const closed = cs.filter((c) => c.t + tf <= now + 1_000);
+      const closed = closedCandles(symbol, strat.timeframe, now);
       const last = closed[closed.length - 1];
-      if (!last) continue;
+      if (!last || last.t + tf <= bootAt || last.t + 2 * tf <= now) continue;
       const key = `${strat.id}|${symbol}`;
       if (scanned.get(key) === last.t) continue;
       scanned.set(key, last.t);
@@ -755,7 +777,7 @@ function scan(trade: boolean, only?: { symbol: string; tf: Timeframe }) {
         recentEntries: (observeEntries.get(key) ?? []).filter((t) => last.t - t < 60 * 60 * 1000),
         position: pos && pos.strategyId === strat.id ? { side: pos.side, entry: pos.entry, openedAt: pos.openedAt, barsHeld: 1 } : undefined,
       });
-      if (strat.abandoned) {
+      if (strat.abandoned || (strat.id === 'm1_break' && !decision.exit)) {
         if (decision.entry) {
           const marked = [...(observeEntries.get(key) ?? []), last.t].filter((t) => last.t - t < 60 * 60 * 1000);
           observeEntries.set(key, marked);
@@ -769,9 +791,9 @@ function scan(trade: boolean, only?: { symbol: string; tf: Timeframe }) {
         continue;
       }
       if (!decision.entry && !decision.exit) continue;
-      if (decision.exit && pos) {
+      if (decision.exit && pos && pos.strategyId === strat.id) {
         logs.push({ id: `ex-${key}-${last.t}`, t: now, tag: 'SIGNAL', text: `${strat.name} · ${symbol} ${decision.exit.reason}` });
-        if (mode === 'running' || pos.strategyId === strat.id) closeSymbol(symbol, decision.exit.reason);
+        closeSymbol(symbol, decision.exit.reason);
         continue;
       }
       if (strat.imported && decision.entry && mode !== 'running') {
@@ -782,7 +804,7 @@ function scan(trade: boolean, only?: { symbol: string; tf: Timeframe }) {
           text: `${strat.name} · ${symbol} 观察信号，未开仓：${decision.entry.reasons[0]}`,
         });
       }
-      if (!decision.entry || mode !== 'running') continue;
+      if (!decision.entry || mode !== 'running' || pos || strat.id === 'm1_break') continue;
       const tp = lastTakeProfit.get(symbol);
       blockImmediateReverse = Boolean(tp && decision.entry.side !== tp.side && now - tp.t < tf);
       logs.push({
@@ -865,7 +887,7 @@ async function ensureKlines(symbol: string, tf: Timeframe) {
       else putCandles(symbol, tf, rows);
       state = { ...state, marketEpoch: state.marketEpoch + 1, source: 'live' };
       emit(false);
-      scan(true);
+      scan(true, { symbol, tf });
       if (reviewReady && state.review.items.some((item) => item.action === 'wait')) queueReview();
     }
   } catch {
@@ -904,18 +926,26 @@ async function loadFunding() {
   await Promise.all(
     symbols.map(async (symbol) => {
       const cs = candlesOf(symbol, '4h');
-      if (!cs.length) return;
+      const opened = state.account.positions.find((p) => p.symbol === symbol)?.openedAt;
+      const first = cs[0]?.t;
+      if (first == null && opened == null) return;
       try {
-        const rows = await fetchFunding(symbol, cs[0].t, Date.now());
-        if (rows.length) fundingBook.set(symbol, rows);
+        const from = Math.min(first ?? Infinity, opened ?? Infinity);
+        const prev = fundingBook.get(symbol) ?? [];
+        if (fundingBusy.has(symbol)) return;
+        const start = prev.length && (fundingFrom.get(symbol) ?? Infinity) <= from ? prev[prev.length - 1].t + 1 : from;
+        fundingBusy.add(symbol);
+        const rows = await fetchFunding(symbol, start, Date.now()).finally(() => fundingBusy.delete(symbol));
+        if (start === from && rows.length) fundingFrom.set(symbol, from);
+        if (rows.length) fundingBook.set(symbol, start === from ? rows : [...prev, ...rows]);
       } catch {
         /* 资金费缺失时回测按 0 */
       }
     }),
   );
-  const events = [...fundingBook.entries()].flatMap(([symbol, rows]) => rows.map((r) => ({ symbol, t: r.t, rate: r.rate })));
+  const events = [...fundingBook.entries()].flatMap(([symbol, rows]) => rows.map((r) => ({ symbol, ...r })));
   if (events.length && state.account.positions.length) {
-    state = { ...state, account: accrueFunding(state.account, events, lastPrice) };
+    patch({ account: accrueFunding(state.account, events, lastPrice) }, true);
   }
 }
 
@@ -937,12 +967,12 @@ function historyStamp(): string {
 function reviewBacktestOptions() {
   const symbols = [...new Set(builtinPool().flatMap((s) => s.symbols))];
   const specs = Object.fromEntries(symbols.map((s) => [s, specOf(s)]));
-  const funding: Record<string, { t: number; rate: number }[]> = {};
+  const funding: Record<string, FundingPoint[]> = {};
   for (const symbol of symbols) {
     const rows = fundingBook.get(symbol);
     if (rows?.length) funding[symbol] = rows;
   }
-  return { specs, funding, slippage: slippage() };
+  return { specs, funding, slippage: slippage(), fee: paperLimits().takerFee };
 }
 
 function queueReview() {
@@ -993,7 +1023,7 @@ function beginReview() {
     }
     const live = withParams(strat, overrides[strat.id] || {});
     const data: Record<string, Candle[]> = {};
-    for (const symbol of live.symbols) data[symbol] = candlesOf(symbol, live.timeframe);
+    for (const symbol of live.symbols) data[symbol] = closedCandles(symbol, live.timeframe);
     let decision: ReviewDecision;
     const heavy = skipUiBacktest(strat, Object.values(data).reduce((sum, rows) => sum + rows.length, 0));
     try {
@@ -1048,7 +1078,7 @@ function finishReview(
   overrides: Record<string, Record<string, number>>,
   keepImported: Record<string, StrategyMode>,
 ) {
-  for (const [id, mode] of Object.entries(keepImported)) modes[id] = mode;
+  for (const [id, mode] of Object.entries({ ...keepImported, ...importedModeMap() })) modes[id] = mode;
   const order = new Map(STRATEGIES.map((s, i) => [s.id, i]));
   const items = [...carried, ...produced].sort((a, b) => (order.get(a.strategyId) ?? 0) - (order.get(b.strategyId) ?? 0));
   const now = Date.now();
@@ -1070,6 +1100,7 @@ function finishReview(
     };
     logs = [line, ...logs].slice(0, 300);
   }
+  for (const id of state.manualObserve) modes[id] = 'observe';
   state = {
     ...state,
     modes,
@@ -1096,22 +1127,6 @@ export async function testConnection(): Promise<string> {
   } catch (err) {
     return err instanceof Error ? err.message : '连接失败';
   }
-}
-
-export async function saveApiKey(scope: 'testnet' | 'live', apiKey: string, secret: string) {
-  const bridge = desktop();
-  if (!bridge?.secretSave) {
-    toast('浏览器里不保存密钥。请用桌面版，密钥才会经系统加密写入。');
-    return;
-  }
-  const res = await bridge.secretSave(scope, apiKey, secret);
-  if (!res.ok) {
-    toast(res.error || '系统加密不可用，密钥没有写入磁盘');
-    return;
-  }
-  state = { ...state, secretMeta: { ...state.secretMeta, [scope]: { saved: true, last4: res.last4 || '' } } };
-  toast('密钥已用系统加密保存。这个版本不会用它下单。');
-  emit(false);
 }
 
 const pendingBooks = new Map<string, MarketSnap>();
@@ -1198,6 +1213,8 @@ function applyLiveBooks() {
       const px = pos.side === 'long' ? snap.bid ?? snap.last : snap.ask ?? snap.last;
       const action = liveScaleAction(pos, px);
       if (!action) continue;
+      if (action === 'add' && pos.strategyId &&
+          (deletedIds.includes(pos.strategyId) || state.modes[pos.strategyId] !== 'running')) continue;
       const muted = scaleMute.get(symbol) ?? 0;
       if (muted > Date.now()) continue;
       const env = {
@@ -1261,10 +1278,14 @@ function ensureMarketStream() {
 }
 
 let started = false;
+let bootAt = 0;
+const fundingBusy = new Set<string>();
+const fundingFrom = new Map<string, number>();
 
 export async function boot() {
   if (started) return;
   started = true;
+  bootAt = Date.now();
   hydrate(localStorage.getItem('qw.v1'));
   const fromDisk = desktop()?.loadState?.();
   if (fromDisk) hydrate(fromDisk);
@@ -1274,15 +1295,12 @@ export async function boot() {
   } catch (err) {
     console.error(err);
   }
-  scan(true);
   state = { ...state, ready: true };
   emit(false);
   document.body.dataset.ready = '1';
   void refreshLive();
   void refreshDepth(state.chartSymbol);
   ensureMarketStream();
-  const meta = await desktop()?.secretMeta?.();
-  if (meta) patch({ secretMeta: meta });
   window.setInterval(() => patch({ clock: Date.now() }), 30_000);
   window.setInterval(() => {
     if (state.feed !== 'push') void refreshTickers();
@@ -1291,6 +1309,7 @@ export async function boot() {
     if (state.feed === 'push') void refreshTickers();
   }, 60_000);
   window.setInterval(() => void refreshDepth(), 3_000);
+  window.setInterval(() => void loadFunding(), 5 * 60_000);
   window.setInterval(() => {
     const symbols = new Set<string>([state.chartSymbol, ...marketSymbols()]);
     for (const symbol of symbols) {

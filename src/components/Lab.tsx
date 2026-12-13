@@ -61,7 +61,7 @@ export function Lab() {
       <div className="pagehead">
         <div>
           <h2>策略实验室</h2>
-          <p>同一套成本口径：吃单 0.05%、滑点、资金费分别计入 · 导入只接受声明式 JSON，不执行代码，默认只观察</p>
+          <p>回测设置 · 单边吃单 {app.settings.takerFeeBps} bp · 滑点 {app.settings.slippageBps} bp · 资金费按已取得的结算记录计算 · JSON 导入默认观察</p>
         </div>
         <div style={{ flex: 1 }} />
         <button className="btn" onClick={() => fileRef.current?.click()}>导入策略</button>
@@ -195,7 +195,7 @@ export function Lab() {
                 </div>
               ))}
               <div style={{ marginTop: 8 }}>
-                <button className="chip" onClick={() => setMode(strat.id, app.modes[strat.id] === 'running' ? 'observe' : 'running')}>
+                <button className="chip" disabled={strat.abandoned || strat.id === 'm1_break' || strat.defaultMode === 'research'} onClick={() => setMode(strat.id, app.modes[strat.id] === 'running' ? 'observe' : 'running')}>
                   {app.modes[strat.id] === 'running' ? '模拟盘：运行中' : app.modes[strat.id] === 'research' ? '研究中，不能直接开仓' : '模拟盘：观察'}
                 </button>
                 <div className="dim" style={{ marginTop: 8, fontSize: 12, lineHeight: 1.5 }}>

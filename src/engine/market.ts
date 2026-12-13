@@ -9,15 +9,12 @@ const deadHosts = new Set<string>();
 export interface DesktopBridge {
   fetchMarket?: (url: string) => Promise<{ ok: boolean; status: number; body: string }>;
   setProxy?: (url: string) => Promise<{ ok: boolean; error?: string }>;
-  secretSave?: (scope: string, apiKey: string, secret: string) => Promise<{ ok: boolean; last4?: string; error?: string }>;
-  secretMeta?: () => Promise<Record<string, { saved: boolean; last4: string }>>;
-  secretDelete?: (scope: string) => Promise<void>;
   loadState?: () => string | null;
   saveState?: (json: string) => void;
   minimize?: () => void;
   maximize?: () => void;
   close?: () => void;
-  paths?: () => Promise<{ userData: string; encrypted: boolean }>;
+  paths?: () => Promise<{ userData: string }>;
 }
 
 export function desktop(): DesktopBridge | undefined {
@@ -43,7 +40,7 @@ export async function marketGet(path: string): Promise<{ data: unknown; ms: numb
         deadHosts.delete(host);
         return { data: JSON.parse(res.body), ms: performance.now() - t0, host };
       }
-      const res = await fetch(url, { method: 'GET' });
+      const res = await fetch(url, { method: 'GET', redirect: 'error', credentials: 'omit' });
       if (!res.ok) throw new Error(String(res.status));
       hostIndex = HOSTS.indexOf(host);
       deadHosts.delete(host);
@@ -163,12 +160,25 @@ export async function fetchKlines(symbol: string, tf: Timeframe, limit = 500): P
 }
 
 export async function fetchFunding(symbol: string, start: number, end: number): Promise<FundingPoint[]> {
-  const { data } = await marketGet(`/fapi/v1/fundingRate?symbol=${symbol}&startTime=${start}&endTime=${end}&limit=1000`);
-  if (!Array.isArray(data)) return [];
-  return data.map((row) => {
-    const r = row as { fundingTime: number; fundingRate: string };
-    return { t: r.fundingTime, rate: Number(r.fundingRate) };
-  });
+  const points: FundingPoint[] = [];
+  let cursor = start;
+  while (cursor <= end) {
+    const { data } = await marketGet(`/fapi/v1/fundingRate?symbol=${symbol}&startTime=${cursor}&endTime=${end}&limit=1000`);
+    if (!Array.isArray(data)) throw new Error('资金结算格式异常');
+    let latest = cursor - 1;
+    for (const row of data) {
+      const t = Number(row.fundingTime);
+      const rate = Number(row.fundingRate);
+      const markPrice = Number(row.markPrice);
+      if (!Number.isSafeInteger(t) || t < cursor || t > end || !Number.isFinite(rate)) continue;
+      points.push({ t, rate, markPrice: Number.isFinite(markPrice) && markPrice > 0 ? markPrice : undefined });
+      latest = Math.max(latest, t);
+    }
+    if (data.length < 1000) break;
+    if (latest < cursor) throw new Error('资金结算分页未推进');
+    cursor = latest + 1;
+  }
+  return points.sort((a, b) => a.t - b.t);
 }
 
 export function bucket(tf: Timeframe): number {

@@ -55,6 +55,7 @@ export interface DepthBook {
 }
 
 export interface FundingPoint {
+  markPrice?: number;
   t: number;
   rate: number;
 }

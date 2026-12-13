@@ -63,7 +63,7 @@ export function TradeDesk() {
                             <td>{s.name}</td>
                             <td className="mut">{s.detail}</td>
                             <td>
-                              <button className="chip" onClick={() => setMode(s.id, mode === 'running' ? 'observe' : 'running')}>
+                              <button className="chip" disabled={s.abandoned || s.id === 'm1_break' || s.defaultMode === 'research'} onClick={() => setMode(s.id, mode === 'running' ? 'observe' : 'running')}>
                                 {mode === 'running' ? '● 运行' : mode === 'research' ? '研究中' : '观察'}
                               </button>
                             </td>

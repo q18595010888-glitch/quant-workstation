@@ -326,7 +326,7 @@ export function ChartPage() {
             </label>
             <div style={{ marginTop: 10, borderTop: '1px dashed var(--line2)', paddingTop: 9, display: 'grid', gap: 5 }} className="num">
               <div className="kv"><span className="mut">名义价值</span><span>{fmt(quote.notional, 2)} USDT</span></div>
-              <div className="kv"><span className="mut">预计手续费（{quote.maker ? '挂单 0.02%' : '吃单 0.05%'}）</span><span>{fmt(quote.fee, 2)} USDT</span></div>
+              <div className="kv"><span className="mut">预计手续费（{quote.maker ? '挂单 0.02%' : `吃单 ${app.settings.takerFeeBps} bp`}）</span><span>{fmt(quote.fee, 2)} USDT</span></div>
               <div className="kv"><span className="mut">止损距离 → 杠杆</span><span>{(quote.stopDistance * 100).toFixed(2)}% → {quote.leverage}x 逐仓</span></div>
               <div className="kv"><span className="mut">计划损失</span><span>{quote.plannedLoss.toFixed(2)} U <span className="dim">/ 权益的 0.5%</span></span></div>
             </div>
