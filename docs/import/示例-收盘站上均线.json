@@ -1,0 +1,19 @@
+{
+  "format": "quant-workstation.strategy",
+  "version": 1,
+  "id": "imp_close_above_sma",
+  "name": "收盘站上均线",
+  "detail": "1 小时收盘上穿 20 期均线",
+  "note": "示例文件。导入后只观察，不会自动开模拟仓，也不会发真实订单。",
+  "symbols": ["BTCUSDT", "ETHUSDT"],
+  "timeframe": "1h",
+  "long": [
+    { "left": "close", "op": "crossesAbove", "right": { "sma": 20 } }
+  ],
+  "short": [
+    { "left": "close", "op": "crossesBelow", "right": { "sma": 20 } }
+  ],
+  "stop": { "kind": "bps", "bps": 80 },
+  "target": { "kind": "reward", "multiple": 2 },
+  "exit": "opposite"
+}

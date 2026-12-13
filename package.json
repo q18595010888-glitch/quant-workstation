@@ -1,0 +1,37 @@
+{
+  "name": "quant-workstation",
+  "version": "0.1.0",
+  "private": true,
+  "description": "量化工作台：币安 U 本位模拟盘。不下实盘、不下测试网。",
+  "main": "electron/main.cjs",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "dev:desktop": "concurrently -k \"vite\" \"wait-on tcp:127.0.0.1:5173 && electron .\"",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "start": "electron .",
+    "pack:win": "npm run build && npx electron-packager . QuantWorkstation --platform=win32 --arch=x64 --out=release --overwrite --asar --executable-name=QuantWorkstation --ignore=/node_modules --ignore=^/src --ignore=^/tests --ignore=^/public --ignore=^/release --ignore=^/docs --ignore=^/build"
+  },
+  "dependencies": {
+    "@fontsource/noto-sans-mono": "^5.2.5",
+    "@fontsource/noto-sans-sc": "^5.2.6",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@electron/packager": "^18.3.6",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "electron": "^33.4.11",
+    "playwright-core": "^1.66.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.7",
+    "wait-on": "^8.0.2"
+  }
+}
