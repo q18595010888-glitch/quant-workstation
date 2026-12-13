@@ -11,13 +11,10 @@ export function allowedStreamUrl(url: string): boolean {
   }
   if (u.protocol !== 'wss:') return false;
   if (u.username || u.password) return false;
-  if (u.host !== 'fstream.binance.com' && u.host !== 'dstream.binance.com') return false;
-  const path = u.pathname.toLowerCase();
-  if (path.includes('order') || path.includes('ws-fapi') || path.includes('private')) return false;
-  return path === '/ws' || path.startsWith('/ws/') || path === '/public/ws' || path.startsWith('/public/ws/');
+  return u.host === 'fstream.binance.com' && ['/public/stream', '/market/stream'].includes(u.pathname) && !u.search && !u.hash;
 }
 
-export const STREAM_URLS = ['wss://fstream.binance.com/ws', 'wss://dstream.binance.com/ws'];
+export const STREAM_URLS = ['wss://fstream.binance.com/public/stream', 'wss://fstream.binance.com/market/stream'];
 
 const INTERVALS: Timeframe[] = ['1m', '15m', '1h', '4h', '1d'];
 const SLOW_INTERVALS: Timeframe[] = ['15m', '1h', '4h', '1d'];
@@ -47,17 +44,23 @@ export interface PublicStream {
 }
 
 export function startPublicStream(handlers: StreamHandlers): PublicStream {
+  const feeds = STREAM_URLS.map((url, i) => openFeed(handlers, url, i === 0));
+  return {
+    setSymbols: symbols => feeds.forEach(f => f.setSymbols(symbols)),
+    stop: () => feeds.forEach(f => f.stop()),
+  };
+}
+
+function openFeed(handlers: StreamHandlers, url: string, book: boolean): PublicStream {
   let stopped = false;
   let symbols: string[] = [];
   let ws: WebSocket | null = null;
-  let urlIndex = 0;
   let retry = 1000;
   let reconnectTimer = 0;
   let subscribed: string[] = [];
 
   const connect = () => {
     if (stopped) return;
-    const url = STREAM_URLS[urlIndex % STREAM_URLS.length];
     if (!allowedStreamUrl(url)) return;
     let socket: WebSocket;
     try {
@@ -71,7 +74,6 @@ export function startPublicStream(handlers: StreamHandlers): PublicStream {
       retry = 1000;
       subscribed = [];
       sendSubscribe();
-      handlers.onStatus('push');
     };
     socket.onmessage = (ev) => {
       const received = Date.now();
@@ -83,13 +85,13 @@ export function startPublicStream(handlers: StreamHandlers): PublicStream {
       }
       const data = (msg.data as Record<string, unknown> | undefined) || msg;
       const event = String(data.e || '');
-      const eventTime = Number(data.E || received);
-      if (event === 'bookTicker') {
+      const eventTime = Number(data.E ?? (book ? NaN : received));
+      if (book && event === 'bookTicker') {
         const bid = Number(data.b);
         const ask = Number(data.a);
         const symbol = String(data.s || '');
         if (symbol && bid > 0 && ask > 0) handlers.onBook(symbol, bid, ask, eventTime, Number(data.B) || 0, Number(data.A) || 0);
-      } else if (event === 'kline') {
+      } else if (!book && event === 'kline') {
         const k = data.k as Record<string, unknown> | undefined;
         if (!k) return;
         const interval = String(k.i || '') as Timeframe;
@@ -111,7 +113,7 @@ export function startPublicStream(handlers: StreamHandlers): PublicStream {
     socket.onclose = () => {
       if (ws === socket) ws = null;
       if (!stopped) {
-        handlers.onStatus('down');
+        if (book) handlers.onStatus('down');
         scheduleReconnect();
       }
     };
@@ -119,7 +121,6 @@ export function startPublicStream(handlers: StreamHandlers): PublicStream {
 
   const scheduleReconnect = () => {
     if (stopped || reconnectTimer) return;
-    urlIndex += 1;
     reconnectTimer = window.setTimeout(() => {
       reconnectTimer = 0;
       connect();
@@ -129,7 +130,7 @@ export function startPublicStream(handlers: StreamHandlers): PublicStream {
 
   const sendSubscribe = () => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    const next = streamNames(symbols);
+    const next = streamNames(symbols).filter(s => s.endsWith('@bookTicker') === book);
     const add = next.filter((name) => !subscribed.includes(name));
     const drop = subscribed.filter((name) => !next.includes(name));
     if (drop.length) ws.send(JSON.stringify({ method: 'UNSUBSCRIBE', params: drop, id: 2 }));

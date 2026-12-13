@@ -1,11 +1,30 @@
 Unicode true
-!include "MUI2.nsh"
-Name "量化工作台 · 模拟版 0.2.0"
-OutFile "..\release\QuantWorkstationPaper-0.2.0-Setup-x64.exe"
-InstallDir "$LOCALAPPDATA\Programs\QuantWorkstationPaper"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
+!include "MUI2.nsh"
+Name "量化工作台 · 模拟版 0.3.0"
+OutFile "..\release\QuantWorkstationPaper-0.3.0-Setup-x64.exe"
+!include "FileFunc.nsh"
+InstallDir "$PROFILE\QuantWorkstationPaper"
+Function .onInit
+  ; An explicit /D= path always wins.
+  StrCmp $INSTDIR "$PROFILE\QuantWorkstationPaper" 0 done
+  ${GetDrives} "HDD" FirstDataDrive
+  done:
+FunctionEnd
+
+Function FirstDataDrive
+  StrCpy $1 $WINDIR 3
+  StrCmp $9 $1 skip
+  StrCpy $INSTDIR "$9QuantWorkstationPaper"
+  Push "StopGetDrives"
+  Return
+  skip:
+  Push "Continue"
+FunctionEnd
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_DIRECTORYPAGE_TEXT_TOP "请选择安装文件夹。建议选择空间充足的非系统盘独立目录。模拟账本沿用原有用户数据目录。"
+!insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -13,6 +32,21 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
 Section
+  IfFileExists "$INSTDIR\QuantWorkstationPaper.exe" install
+  FindFirst $0 $1 "$INSTDIR\*"
+  dircheck:
+  StrCmp $1 "" emptydir
+  StrCmp $1 "." nextfile
+  StrCmp $1 ".." nextfile
+  FindClose $0
+  MessageBox MB_OK|MB_ICONEXCLAMATION "请为模拟版选择一个空文件夹。" /SD IDOK
+  Abort
+  nextfile:
+  FindNext $0 $1
+  Goto dircheck
+  emptydir:
+  FindClose $0
+  install:
   SetOutPath "$INSTDIR"
   File /r "..\release\QuantWorkstationPaper-win32-x64\*.*"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -20,7 +54,7 @@ Section
   CreateShortcut "$SMPROGRAMS\量化工作台 模拟版.lnk" "$INSTDIR\QuantWorkstationPaper.exe"
   CreateShortcut "$DESKTOP\量化工作台 模拟版.lnk" "$INSTDIR\QuantWorkstationPaper.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\QuantWorkstationPaper" "DisplayName" "量化工作台 模拟版"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\QuantWorkstationPaper" "DisplayVersion" "0.2.0"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\QuantWorkstationPaper" "DisplayVersion" "0.3.0"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\QuantWorkstationPaper" "DisplayIcon" "$INSTDIR\QuantWorkstationPaper.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\QuantWorkstationPaper" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   done:

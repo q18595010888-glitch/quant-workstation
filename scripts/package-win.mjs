@@ -1,13 +1,13 @@
 import { packager } from '@electron/packager';
 import { createHash } from 'node:crypto';
-import { cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 
 const manifest = JSON.parse(readFileSync('package.json', 'utf8'));
 const version = JSON.parse(readFileSync('node_modules/electron/package.json', 'utf8')).version;
-const stage = resolve('release', 'stage');
-mkdirSync(stage, { recursive: true });
+mkdirSync('release', { recursive: true });
+const stage = mkdtempSync(resolve('release', 'stage-'));
 for (const dir of ['dist', 'electron']) cpSync(dir, resolve(stage, dir), { recursive: true });
 writeFileSync(resolve(stage, 'package.json'), JSON.stringify({
   name: 'quant-workstation-paper', productName: 'QuantWorkstationPaper',

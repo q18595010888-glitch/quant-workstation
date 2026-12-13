@@ -1,3 +1,4 @@
+import { PULSE, HOLD_MS } from './pulse';
 import {
   DEFAULT_SLIPPAGE,
   MAKER_FEE,
@@ -782,9 +783,10 @@ export function onQuotes(
     const px = pos.side === 'long' ? snap.bid ?? snap.last : snap.ask ?? snap.last;
     const hitStop = pos.side === 'long' ? px <= pos.stop : px >= pos.stop;
     const hitTarget = pos.side === 'long' ? px >= pos.target : px <= pos.target;
-    if (!hitStop && !hitTarget) continue;
-    const reason = hitStop ? '止损' : '止盈';
-    const raw = hitStop ? px : pos.target;
+    const expired = pos.strategyId === PULSE && snap.now - pos.openedAt >= HOLD_MS;
+    if (!hitStop && !hitTarget && !expired) continue;
+    const reason = hitStop ? '止损' : hitTarget ? '止盈' : '盘口策略超时';
+    const raw = hitTarget && !hitStop ? pos.target : px;
     const fill = pos.side === 'long' ? raw * (1 - slippage) : raw * (1 + slippage);
     const effect = applyClose(next, pos, roundToTick(fill, spec.tickSize), reason, snap.now, logs, audit, limits.takerFee ?? TAKER_FEE, raw);
     next = effect.account;

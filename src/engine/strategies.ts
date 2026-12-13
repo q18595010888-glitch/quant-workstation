@@ -1,3 +1,4 @@
+import { PULSE, PULSE_SYMBOLS } from './pulse';
 import { SHORT_RULES } from './shortRules';
 import { aggregate } from './market';
 import { atr, closesOf, sma } from './indicators';
@@ -583,9 +584,9 @@ export const M1_SYMBOLS = [
 const m1Break: Strategy = {
   id: 'm1_break',
   name: '1 分钟高低突破',
-  detail: '高流动性 U 本位 · 1 分钟 · 观察',
-  source: '只收 24 小时成交额至少 1 亿 USDT、买卖价差不超过 0.02% 的永续。单边费 0.04%，滑点 0.02%。不是实盘策略。',
-  approximation: '收盘突破前 15 根 1 分钟的最高或最低才发信号，下一根开盘成交。止损 0.20%，止盈 0.30%。同一根又碰到止损又碰到止盈，算止损。界面里不再重跑这 12 个合约的全样本，避免把窗口卡死。已测窗口是 2026-11-29 06:21 UTC 到 2026-12-13 06:20 UTC，每个合约 20160 根，单边费 0.04%，滑点 0.02%。装进软件的一档（前 15 根，止损 20 bp，止盈 30 bp）合在一起：净收益 −99.99%，最大回撤 −99.99%，3628 笔，胜率 38.2%。另外两档扣费后也是负的。默认只观察，不开模拟仓。',
+  detail: 'U 本位 · 1 分钟 · 收盘突破',
+  source: '原有 12 个合约，采用模拟盘费用设置。历史开发窗口扣费后为负。',
+  approximation: '收盘突破前 15 根 1 分钟最高或最低价，下一笔有效盘口模拟成交。止损 20 bp，止盈 30 bp。默认观察，可手动启动。与已淘汰的放量突破不同，本规则不使用成交量放大条件。',
   role: 'strategy',
   symbols: [...M1_SYMBOLS],
   timeframe: '1m',
@@ -630,7 +631,15 @@ const m1Break: Strategy = {
   },
 };
 
-export const STRATEGIES: Strategy[] = [rangeVa, twoB, rule123, fundingFilter, breakout40, breakout1h, laoemo, m1Break, ...SHORT_RULES];
+const pulse: Strategy = {
+  id: PULSE, name: '秒级盘口回归', detail: '美股 · BTC / ETH · 韩股 · 250 ms',
+  source: '基于买一卖一价量的模拟实验。没有历史盘口回测。',
+  approximation: '每个合约最快 250 ms 采样一次。中间价低于此前 30 秒样本均值且买卖量差占比上穿 +20% 时做多，高于均值且下穿 −20% 时做空。偏离须超过双边吃单费、滑点和当前价差，等下一笔有效盘口复核。回到信号均值止盈，反向等距止损，到 30 秒后首个有效报价退出。断线时无法保证准时退出。',
+  role: 'strategy', symbols: [...PULSE_SYMBOLS], timeframe: '1m', defaultMode: 'observe',
+  params: {}, neighbors: [], decide: () => ({}), // Only the book handler supplies signals.
+};
+
+export const STRATEGIES: Strategy[] = [pulse, rangeVa, twoB, rule123, fundingFilter, breakout40, breakout1h, laoemo, m1Break, ...SHORT_RULES];
 
 const imported: Strategy[] = [];
 

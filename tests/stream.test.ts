@@ -33,8 +33,9 @@ function pos(over: Partial<Position> = {}): Position {
 
 describe('public stream', () => {
   it('only allows Binance USD-M public sockets', () => {
-    expect(allowedStreamUrl('wss://fstream.binance.com/ws')).toBe(true);
-    expect(allowedStreamUrl('wss://dstream.binance.com/public/ws')).toBe(true);
+    expect(allowedStreamUrl('wss://fstream.binance.com/public/stream')).toBe(true);
+    expect(allowedStreamUrl('wss://fstream.binance.com/market/stream')).toBe(true);
+    expect(allowedStreamUrl('wss://dstream.binance.com/public/ws')).toBe(false);
     expect(allowedStreamUrl('wss://fstream.binance.com/ws-fapi/v1')).toBe(false);
     expect(allowedStreamUrl('wss://evil.example/ws')).toBe(false);
     expect(allowedStreamUrl('https://fapi.binance.com/fapi/v1/order')).toBe(false);

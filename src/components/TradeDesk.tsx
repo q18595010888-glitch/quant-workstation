@@ -1,14 +1,14 @@
 import { ledgerStats } from '../engine/paper';
 import { useState } from 'react';
 import { bj, fmtSigned } from '../engine/format';
-import { flatten, setDesk, setMode, strategies } from '../state/store';
+import { pulseSymbols, pulseStatus, flatten, setDesk, setMode, strategies } from '../state/store';
 import { PaperParams } from './PaperParams';
 import { useApp } from './ui';
 
 export function TradeDesk() {
   const app = useApp();
   const [logFilter, setLogFilter] = useState<string[]>(['SCAN', 'SIGNAL', 'RISK', 'ORDER']);
-  const [tab, setTab] = useState<'flow' | 'open' | 'fills' | 'ledger'>('ledger');
+  const [tab, setTab] = useState<'flow' | 'open' | 'fills' | 'ledger' | 'pulse'>('pulse');
   const [confirm, setConfirm] = useState(false);
   const signals = app.logs.filter((l) => l.tag === 'SIGNAL').length;
   const blocked = app.audit.filter((a) => a.result === '拦截').length;
@@ -42,7 +42,7 @@ export function TradeDesk() {
       </div>
       <PaperParams />
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 12 }}>
-            <Card label="运行中的策略" value={`${strategies().filter((s) => app.modes[s.id] === 'running').length} / ${strategies().length}`} sub="新收盘才会开仓" />
+            <Card label="运行中的策略" value={`${strategies().filter((s) => app.modes[s.id] === 'running').length} / ${strategies().length}`} sub={app.settings.pauseNew ? "全局暂停开仓" : "盘口 / 收盘触发"} />
             <Card label="日志里的信号" value={String(signals)} sub={`审计里 ${blocked} 次拦截`} />
             <Card label="委托有结果的比例" value={orders.length ? `${rate.toFixed(1)}%` : '—'} sub="含成交、拒绝和取消" />
             <Card label="待核对订单" value="0" sub="模拟盘成交即确认，没有未知状态" />
@@ -64,8 +64,8 @@ export function TradeDesk() {
                             <td>{s.name}</td>
                             <td className="mut">{s.detail}</td>
                             <td>
-                              <button className="chip" disabled={s.abandoned || s.id === 'm1_break' || s.defaultMode === 'research'} onClick={() => setMode(s.id, mode === 'running' ? 'observe' : 'running')}>
-                                {mode === 'running' ? '● 运行' : mode === 'research' ? '研究中' : '观察'}
+                              <button className="chip" data-mode={s.id} aria-pressed={mode === 'running'} title={s.abandoned ? '已淘汰，禁止开仓' : '切换观察与模拟运行'} disabled={s.abandoned || s.defaultMode === 'research'} onClick={() => setMode(s.id, mode === 'running' ? 'observe' : 'running')}>
+                                {s.abandoned ? '已淘汰' : mode === 'running' ? '● 运行' : mode === 'research' ? '研究中' : '观察 · 启动'}
                               </button>
                             </td>
                             <td>{held}</td>
@@ -79,12 +79,23 @@ export function TradeDesk() {
               </div>
               <div className="card" style={{ overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
                 <div className="tabs">
-                  {([['ledger', '策略对账'], ['flow', '订单流水'], ['open', '当前委托'], ['fills', '成交记录']] as const).map(([id, label]) => (
+                  {([['pulse', '高频监控'], ['ledger', '策略对账'], ['flow', '订单流水'], ['open', '当前委托'], ['fills', '成交记录']] as const).map(([id, label]) => (
                     <button key={id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{label}</button>
                   ))}
                 </div>
                 <div className="tablewrap">
-                  {tab === 'ledger' ? <>
+                  {tab === 'pulse' ? <>
+                    <p className="dim" style={{ padding: '6px 12px' }}>秒级盘口回归 · {strategies().some(s => s.id === 'book_revert') ? app.modes.book_revert === 'running' ? app.settings.pauseNew ? '全局暂停' : '模拟运行' : '观察中' : '已移除'} · 美股合约 24h 成交额前 10 · {pulseSymbols().length === 4 ? '等待实时排名' : '动态更新'}</p>
+                    <table>
+                      <thead><tr><th>合约</th><th>24h 成交额 U</th><th>报价距今</th><th>信号</th><th>状态</th></tr></thead>
+                      <tbody>{pulseSymbols().map(symbol => {
+                        const row = pulseStatus(symbol);
+                        const vol = app.tickers[symbol]?.quoteVolume;
+                        return <tr key={symbol}><td>{symbol}</td><td>{vol ? Math.round(vol).toLocaleString() : '—'}</td>
+                          <td>{row.age == null ? '—' : row.age + ' ms'}</td><td>{row.signals}</td><td>{row.status}</td></tr>;
+                      })}</tbody>
+                    </table>
+                  </> : tab === 'ledger' ? <>
                     <p className="dim" style={{ padding: '6px 12px' }}>最近 400 笔平仓及减仓 · 单位 USDT · 回撤按各策略已实现净盈亏计算</p>
                     <table>
                       <thead><tr><th>策略</th><th>笔数</th><th>净盈亏</th><th>手续费</th><th>资金费</th><th>最大回撤</th></tr></thead>

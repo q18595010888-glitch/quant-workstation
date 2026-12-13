@@ -100,13 +100,13 @@ interface RawSymbol {
   filters: { filterType: string; tickSize?: string; stepSize?: string; minQty?: string; notional?: string }[];
 }
 
-export function parseExchangeInfo(raw: unknown, leverage: Record<string, number>): SymbolSpec[] {
+export function parseExchangeInfo(raw: unknown, leverage: Record<string, number>, crypto: readonly string[] = ['BTCUSDT', 'ETHUSDT']): SymbolSpec[] {
   const symbols = (raw as { symbols?: RawSymbol[] }).symbols || [];
   const rows: SymbolSpec[] = [];
   for (const s of symbols) {
     if (s.status !== 'TRADING') continue;
     let group: SymbolSpec['group'] | null = null;
-    if (s.symbol === 'BTCUSDT' || s.symbol === 'ETHUSDT') group = 'crypto';
+    if (crypto.includes(s.symbol) && s.contractType === 'PERPETUAL') group = 'crypto';
     else if (s.contractType === 'TRADIFI_PERPETUAL' && s.underlyingType === 'EQUITY') group = 'us';
     else if (s.contractType === 'TRADIFI_PERPETUAL' && s.underlyingType === 'KR_EQUITY') group = 'kr';
     if (!group) continue;

@@ -1,3 +1,4 @@
+import { PULSE, PULSE_SYMBOLS, topUs, Pulse, manualRun, validBook, executablePulse } from '../engine/pulse';
 import { assessStrategy, type BacktestResult, type CheckItem } from '../engine/backtest';
 import { logReturns, correlationLookup } from '../engine/correlation';
 import { DEFAULT_WATCH, STARTING_WALLET, TF_MS, fallbackSpec } from '../engine/format';
@@ -39,7 +40,7 @@ import {
 } from '../engine/review';
 import { sanitizePositionColumns, type PositionColumnId } from '../engine/columns';
 import { compileStrategy, importStrategyText, readImportList, sanitizeDeletedIds, type StrategySpec } from '../engine/declarative';
-import { STRATEGIES, everyStrategy, replaceImported, strategyById, withParams, type Strategy } from '../engine/strategies';
+import { M1_SYMBOLS, STRATEGIES, everyStrategy, replaceImported, strategyById, withParams, type Strategy } from '../engine/strategies';
 import { startPublicStream, type PublicStream } from '../engine/stream';
 import type { MarketSnap } from '../engine/paper';
 import type {
@@ -287,6 +288,7 @@ function hydrate(raw: string | null) {
     importedSpecs = readImportList(saved.imports);
     replaceImported(importedSpecs.map(compileStrategy));
     const modes = modesFromReview(review);
+    for (const s of STRATEGIES) if (manualRun(s.id) && !deletedIds.includes(s.id) && saved.modes?.[s.id] === 'running') modes[s.id] = 'running';
     for (const id of manualObserve) modes[id] = 'observe';
     for (const spec of importedSpecs) modes[spec.id] = saved.modes?.[spec.id] === 'running' ? 'running' : 'observe';
     const known = everyStrategy().some((s) => s.id === data.labId && !deletedIds.includes(s.id));
@@ -443,6 +445,7 @@ export function deleteStrategy(id: string) {
     ? `已移除「${strat.name}」。不再盯盘，也不再开新仓。已有 ${open} 笔模拟持仓保留，止损和止盈仍按价格执行。`
     : `已移除「${strat.name}」。不再盯盘，也不再开新仓。历史成交还在。`;
   patch({ modes, labId, toast }, true);
+  ensureMarketStream();
   window.setTimeout(() => {
     if (state.toast === toast) patch({ toast: null });
   }, 4200);
@@ -457,6 +460,7 @@ export function restoreStrategy(id: string) {
   const manualObserve = strat.role !== 'filter' && strat.defaultMode === 'running'
     ? [...new Set([...state.manualObserve, id])] : state.manualObserve;
   patch({ manualObserve, modes, labId: id, toast }, true);
+  ensureMarketStream();
   window.setTimeout(() => {
     if (state.toast === toast) patch({ toast: null });
   }, 3200);
@@ -502,10 +506,7 @@ export function setMode(id: string, mode: StrategyMode) {
   for (const [k, v] of waiting) if (v.draft.strategyId === id) waiting.delete(k);
   const strat = strategyById(id);
   if (!strat) return;
-  if (strat.id === 'm1_break' && mode === 'running') {
-    toast('1 分钟高低突破仅供观察');
-    return;
-  }
+  if (deletedIds.includes(id)) return;
   if (strat.abandoned && mode === 'running') {
     patch({ toast: '这套回测后应放弃，不能在模拟盘开仓' });
     return;
@@ -517,6 +518,8 @@ export function setMode(id: string, mode: StrategyMode) {
   const manualObserve = state.manualObserve.filter((key) => key !== id);
   if (mode === 'observe' && !strat.imported) manualObserve.push(id);
   patch({ manualObserve, modes: { ...state.modes, [id]: mode } }, true);
+  toast(strat.name + (mode === 'running' ? state.settings.pauseNew ? ' 已启动，当前全局暂停开仓' : ' 已启动模拟，等待新信号' : ' 已切换为观察，停止新开仓'));
+  ensureMarketStream();
 }
 
 export function openReview(key: string) {
@@ -542,6 +545,60 @@ function latestFunding(symbol: string): number | null {
 
 // 自动信号只接受生成后到达的新盘口。过期、暂停、移除、全平后不重放。
 const waiting = new Map<string, { draft: DraftOrder; after: number; until: number; reverse: boolean }>();
+let rankedUs: string[] = [];
+let rankedAt = 0;
+let catalogAt = 0;
+const lastReceived = new Map<string, number>();
+export function pulseSymbols() {
+  return [...PULSE_SYMBOLS, ...rankedUs];
+}
+function eligible(symbol: string) {
+  return PULSE_SYMBOLS.includes(symbol) || (Date.now() - rankedAt < 120_000 && rankedUs.includes(symbol));
+}
+function updateRanking(next: string[]) {
+  rankedAt = Date.now();
+  const changed = next.join() !== rankedUs.join();
+  for (const old of rankedUs) if (!next.includes(old)) {
+    waiting.delete(PULSE + '|' + old);
+    pulses.delete(old);
+  }
+  rankedUs = next;
+  if (changed) ensureMarketStream();
+}
+const pulses = new Map<string, Pulse>();
+const costBps = () => 2 * (state.settings.takerFeeBps + state.settings.slippageBps);
+export function pulseStatus(symbol: string) {
+  const p = pulses.get(symbol);
+  const b = recentBook.get(symbol);
+  const received = lastReceived.get(symbol);
+  const age = received ? Date.now() - received : null;
+  return { age, signals: p?.signals ?? 0, status: !eligible(symbol) ? '成交额排名过期' :
+    age != null && (age >= 3000 || age < 0) ? '报价过期或时钟偏差' : !b ? '等待盘口' :
+    !validBook(b, Date.now()) ? '盘口过期或无效' :
+    state.account.positions.some(pos => pos.strategyId === PULSE && pos.symbol === symbol) ? '持仓中' :
+    waiting.has(PULSE + '|' + symbol) ? '等待复核' : p?.status ?? '等待采样' };
+}
+
+function scanPulse(symbol: string, book: MarketSnap) {
+  if (!eligible(symbol) || deletedIds.includes(PULSE)) return;
+  const p = pulses.get(symbol) ?? new Pulse();
+  pulses.set(symbol, p);
+  const now = Date.now();
+  const draft = p.sample(symbol, book, now, costBps());
+  if (!draft) return;
+  const blocked = state.settings.pauseNew || state.modes[PULSE] !== 'running' ||
+    state.account.positions.some(pos => pos.symbol === symbol && (pos.strategyId === PULSE || pos.side === draft.side));
+  const text = '秒级盘口回归 · ' + symbol + (draft.side === 'long' ? ' 多 ' : ' 空 ') +
+    (blocked ? '仅记录，未开仓' : '等待下一笔盘口') + ' · ' + draft.reasons?.[0];
+  const log: LogLine = { id: PULSE + symbol + now, tag: 'SIGNAL', t: now, text };
+  state = { ...state, logs: [log, ...state.logs].slice(0, 300) };
+  if (!blocked) {
+    const tp = lastTakeProfit.get(symbol);
+    waiting.set(PULSE + '|' + symbol, { draft, after: now, until: now + 2000,
+      reverse: Boolean(tp && tp.side !== draft.side && now - tp.t < 3000) });
+  }
+}
+
 function matchSignals(symbol: string, book: MarketSnap) {
   for (const [key, pending] of waiting) {
     const { draft, after, until, reverse } = pending;
@@ -554,6 +611,8 @@ function matchSignals(symbol: string, book: MarketSnap) {
         !(draft.side === 'long' ? book.askQty > 0 : book.bidQty > 0)) continue;
     waiting.delete(key);
     if (state.account.positions.some(p => p.symbol === symbol && (p.strategyId === id || p.side === draft.side))) continue;
+    if (!(activeCatalog.length ? activeCatalog : state.catalog).some(s => s.symbol === symbol)) continue;
+    if (id === PULSE && (!eligible(symbol) || !executablePulse(draft, book, costBps()))) continue;
     placeOrder(draft, reverse);
   }
 }
@@ -789,7 +848,7 @@ function scan(trade: boolean, only?: { symbol: string; tf: Timeframe }) {
   }
   for (const strat of activeStrategies()) {
     if (strat.role === 'filter') continue;
-    if (only && strat.timeframe !== only.tf) continue;
+    if (strat.id === PULSE || (only && strat.timeframe !== only.tf)) continue;
     const live = liveStrategy(strat);
     const mode = state.modes[strat.id] ?? strat.defaultMode;
     const tf = TF_MS[strat.timeframe];
@@ -813,7 +872,7 @@ function scan(trade: boolean, only?: { symbol: string; tf: Timeframe }) {
         recentEntries: (observeEntries.get(key) ?? []).filter((t) => last.t - t < 60 * 60 * 1000),
         position: pos && pos.strategyId === strat.id ? { side: pos.side, entry: pos.entry, openedAt: pos.openedAt, barsHeld: Math.max(1, Math.ceil((last.t + tf - pos.openedAt) / tf)) } : undefined,
       });
-      if (strat.abandoned || (strat.id === 'm1_break' && !decision.exit)) {
+      if (strat.abandoned || (strat.id === 'm1_break' && mode !== 'running' && !decision.exit)) {
         if (decision.entry) {
           const marked = [...(observeEntries.get(key) ?? []), last.t].filter((t) => last.t - t < 60 * 60 * 1000);
           observeEntries.set(key, marked);
@@ -840,7 +899,7 @@ function scan(trade: boolean, only?: { symbol: string; tf: Timeframe }) {
           text: `${strat.name} · ${symbol} 观察信号，未开仓：${decision.entry.reasons[0]}`,
         });
       }
-      if (!decision.entry || state.settings.pauseNew || mode !== 'running' || pos || strat.id === 'm1_break') continue;
+      if (!decision.entry || state.settings.pauseNew || mode !== 'running' || pos) continue;
       if (state.account.positions.some(p => p.symbol === symbol && p.side === decision.entry?.side)) continue;
       const tp = lastTakeProfit.get(symbol);
       const reverse = Boolean(tp && decision.entry.side !== tp.side && now - tp.t < tf);
@@ -877,13 +936,15 @@ async function refreshTickers() {
   try {
     const { data, ms } = await marketGet('/fapi/v1/ticker/24hr');
     const rows = parseTickers(data);
+    if (catalogAt && Date.now() - catalogAt < 30 * 60_000 && rows.length) updateRanking(topUs(activeCatalog, rows));
     const known = new Set(state.catalog.map((s) => s.symbol));
     const tickers = { ...state.tickers };
     for (const row of rows) if (known.has(row.symbol)) tickers[row.symbol] = row;
     state = { ...state, tickers, latencyMs: Math.round(ms), source: 'live' };
     const quotes: Record<string, ReturnType<typeof snapFrom>> = {};
-    for (const pos of state.account.positions) quotes[pos.symbol] = snapFrom(tickers[pos.symbol]?.last || lastPrice(pos.symbol), null);
-    for (const order of state.account.orders) if (order.status === 'open') quotes[order.symbol] = snapFrom(tickers[order.symbol]?.last || lastPrice(order.symbol), null);
+    const fresh = new Set(rows.filter(t => t.last > 0 && Number.isFinite(t.last)).map(t => t.symbol));
+    for (const pos of state.account.positions) if (fresh.has(pos.symbol)) quotes[pos.symbol] = snapFrom(tickers[pos.symbol].last, null);
+    for (const order of state.account.orders) if (order.status === 'open' && fresh.has(order.symbol)) quotes[order.symbol] = snapFrom(tickers[order.symbol].last, null);
     if (Object.keys(quotes).length) {
       const effect = onQuotes(state.account, quotes, Object.fromEntries(state.catalog.map((s) => [s.symbol, s])), slippage(), state.settings.pauseNew, buildCorr(), { ...paperLimits(), equity: accountEquity() });
       if (effect.logs.length || effect.account !== state.account) pushEffects(effect.logs, effect.audit, effect.account);
@@ -931,12 +992,22 @@ async function ensureKlines(symbol: string, tf: Timeframe) {
   }
 }
 
+async function refreshCatalog() {
+  const { data } = await marketGet('/fapi/v1/exchangeInfo');
+  const leverage = Object.fromEntries(state.catalog.map((s) => [s.symbol, s.maxLeverage]));
+  const catalog = parseExchangeInfo(data, leverage, M1_SYMBOLS);
+  if (!catalog.length) return;
+  catalogAt = Date.now();
+  const held = state.catalog.filter(s => state.account.positions.some(p => p.symbol === s.symbol) &&
+    !catalog.some(c => c.symbol === s.symbol));
+  state = { ...state, catalog: [...catalog, ...held] };
+  activeCatalog = catalog;
+}
+let activeCatalog: SymbolSpec[] = [];
+
 async function refreshLive() {
   try {
-    const { data } = await marketGet('/fapi/v1/exchangeInfo');
-    const leverage = Object.fromEntries(state.catalog.map((s) => [s.symbol, s.maxLeverage]));
-    const catalog = parseExchangeInfo(data, leverage);
-    if (catalog.length) state = { ...state, catalog };
+    await refreshCatalog();
     await refreshTickers();
     const jobs: Promise<void>[] = [];
     const symbols = marketSymbols();
@@ -959,7 +1030,7 @@ async function refreshLive() {
 
 async function loadFunding() {
   const tracked = [...state.account.positions, ...state.account.trades.filter(t => t.settlement)];
-  const symbols = [...new Set([...marketSymbols(), ...tracked.map(p => p.symbol)])];
+  const symbols = [...new Set([...marketSymbols(), ...rankedUs, ...tracked.map(p => p.symbol)])];
   await Promise.all(
     symbols.map(async (symbol) => {
       const cs = candlesOf(symbol, '4h');
@@ -1074,7 +1145,7 @@ function beginReview() {
             action: strat.defaultMode === 'running' ? 'wait' : 'observe',
             reason: strat.abandoned
               ? '回测后应放弃，只观察。界面里不再重跑这段样本。'
-              : '1 分钟样本太长，自动复盘不在界面线程里重跑。已测窗口扣费后为负，继续观察，不开模拟仓。',
+              : '自动复盘不重跑该策略，保留手动选择的模拟状态。',
             param: null,
             params: { ...live.params },
             recent: null,
@@ -1141,6 +1212,7 @@ function finishReview(
     };
     logs = [line, ...logs].slice(0, 300);
   }
+  for (const s of STRATEGIES) if (manualRun(s.id)) modes[s.id] = state.modes[s.id] ?? 'observe';
   for (const id of state.manualObserve) modes[id] = 'observe';
   state = {
     ...state,
@@ -1184,6 +1256,7 @@ function streamSymbols(): string[] {
     ...new Set([
       state.chartSymbol,
       ...state.watch,
+      ...(deletedIds.includes(PULSE) ? [] : rankedUs),
       ...activeStrategies().filter((s) => s.role !== 'filter').flatMap((s) => s.symbols),
       ...state.account.positions.map((p) => p.symbol),
     ]),
@@ -1255,7 +1328,7 @@ function applyLiveBooks() {
       if (!snap) continue;
       const px = pos.side === 'long' ? snap.bid ?? snap.last : snap.ask ?? snap.last;
       const action = liveScaleAction(pos, px);
-      if (!action || !pos.strategyId) continue;
+      if (!action || !pos.strategyId || manualRun(pos.strategyId)) continue;
       if (action === 'add' && pos.strategyId &&
           (deletedIds.includes(pos.strategyId) || state.modes[pos.strategyId] !== 'running')) continue;
       const muted = scaleMute.get(pos.id) ?? 0;
@@ -1305,17 +1378,25 @@ function ensureMarketStream() {
     marketStream = startPublicStream({
       onBook: (symbol, bid, ask, eventTime, bidQty, askQty) => {
         const snap = { last: (bid + ask) / 2, bid, ask, bidQty, askQty, now: eventTime };
+        if (Number.isFinite(eventTime) && eventTime > (lastReceived.get(symbol) ?? 0)) lastReceived.set(symbol, eventTime);
+        if (eventTime <= (recentBook.get(symbol)?.now ?? 0) || !validBook(snap, Date.now())) return;
         recentBook.set(symbol, snap);
         matchSignals(symbol, snap);
+        scanPulse(symbol, snap);
         pendingBooks.set(symbol, snap);
         scheduleFlush();
       },
       onKline: (symbol, interval, candle, closed, eventTime) => {
         pendingKlines.set(`${symbol}|${interval}|${candle.t}`, { tf: interval, candle, closed });
-        if (closed) pendingBooks.set(symbol, pendingBooks.get(symbol) || { last: candle.c, bid: candle.c, ask: candle.c, bidQty: 0, askQty: 0, now: eventTime });
+        if (closed && candle.v > 0 && eventTime <= Date.now() && Date.now() - eventTime < 3000 && !pendingBooks.has(symbol) && !state.account.positions.some(p => p.symbol === symbol && p.strategyId === PULSE)) pendingBooks.set(symbol, { last: candle.c, bid: candle.c, ask: candle.c, bidQty: 0, askQty: 0, now: eventTime });
         scheduleFlush();
       },
       onStatus: (mode) => {
+        if (mode === 'down') {
+          waiting.clear();
+          recentBook.clear();
+          pulses.clear();
+        }
         state = { ...state, feed: mode === 'push' ? 'push' : 'down' };
         emit(false);
       },
@@ -1349,7 +1430,12 @@ export async function boot() {
   void refreshLive();
   void refreshDepth(state.chartSymbol);
   ensureMarketStream();
-  window.setInterval(() => patch({ clock: Date.now() }), 30_000);
+  window.setInterval(() => {
+    const now = Date.now();
+    for (const [k, pending] of waiting) if (now >= pending.until) waiting.delete(k);
+    if (rankedUs.length && now - rankedAt >= 120_000) updateRanking([]);
+    if (state.view === 'trade' || state.view === 'lab' || now - state.clock >= 30_000) patch({ clock: now });
+  }, 1000);
   window.setInterval(() => {
     if (state.feed !== 'push') void refreshTickers();
   }, 12_000);
@@ -1358,6 +1444,7 @@ export async function boot() {
   }, 60_000);
   window.setInterval(() => void refreshDepth(), 3_000);
   window.setInterval(() => void loadFunding(), 5 * 60_000);
+  window.setInterval(() => void refreshCatalog().then(refreshTickers).catch(() => {}), 10 * 60_000);
   window.setInterval(() => {
     const symbols = new Set<string>([state.chartSymbol, ...marketSymbols()]);
     for (const symbol of symbols) {
@@ -1393,7 +1480,7 @@ function marketSymbols(): string[] {
 }
 
 function needsMinute(symbol: string): boolean {
-  return activeStrategies().some((s) => s.timeframe === '1m' && s.symbols.includes(symbol));
+  return activeStrategies().some((s) => s.id !== PULSE && s.timeframe === '1m' && s.symbols.includes(symbol));
 }
 
 export function strategies(): Strategy[] {

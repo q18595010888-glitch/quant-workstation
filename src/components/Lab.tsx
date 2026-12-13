@@ -77,7 +77,7 @@ export function Lab() {
             importStrategyFile(await file.text());
           }}
         />
-        <button className="btn pri" onClick={() => rerunLab()}>运行回测</button>
+        {strat.timeframe !== '1m' && <button className="btn pri" onClick={() => rerunLab()}>运行回测</button>}
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: '264px minmax(0,1fr)', gap: 12, flex: 1, minHeight: 0 }}>
         <div className="card" style={{ overflow: 'auto', display: 'flex', flexDirection: 'column' }}>
@@ -127,10 +127,14 @@ export function Lab() {
         </div>
         {strat.timeframe === '1m' && !strat.abandoned ? (
           <div className="card pad" style={{ lineHeight: 1.7 }}>
-            <h3>{strat.name} <span className="r">观察 · 界面里不重跑</span></h3>
+            <h3>{strat.name} <span className="r">{app.modes[strat.id] === 'running' ? '模拟运行中' : '观察中'}</span></h3>
             <p className="mut" style={{ marginTop: 10 }}>{strat.source}</p>
             <p className="mut" style={{ marginTop: 10 }}>{strat.approximation}</p>
-            <p className="dim" style={{ marginTop: 10 }}>点选和「运行回测」都不会在界面线程里重算这批 1 分钟样本。默认不开模拟仓。</p>
+            <button className="btn pri" data-lab-mode={strat.id} style={{ marginTop: 16 }}
+              onClick={() => setMode(strat.id, app.modes[strat.id] === 'running' ? 'observe' : 'running')}>
+              {app.modes[strat.id] === 'running' ? '切换为观察' : '启动模拟'}
+            </button>
+            <p className="dim" style={{ marginTop: 10 }}>仅模拟。实时状态请看交易台，切回观察后不再新开仓。</p>
           </div>
         ) : null}
         {strat.abandoned ? (
@@ -195,7 +199,7 @@ export function Lab() {
                 </div>
               ))}
               <div style={{ marginTop: 8 }}>
-                <button className="chip" disabled={strat.abandoned || strat.id === 'm1_break' || strat.defaultMode === 'research'} onClick={() => setMode(strat.id, app.modes[strat.id] === 'running' ? 'observe' : 'running')}>
+                <button className="chip" disabled={strat.abandoned || strat.defaultMode === 'research'} onClick={() => setMode(strat.id, app.modes[strat.id] === 'running' ? 'observe' : 'running')}>
                   {app.modes[strat.id] === 'running' ? '模拟盘：运行中' : app.modes[strat.id] === 'research' ? '研究中，不能直接开仓' : '模拟盘：观察'}
                 </button>
                 <div className="dim" style={{ marginTop: 8, fontSize: 12, lineHeight: 1.5 }}>
