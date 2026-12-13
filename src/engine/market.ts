@@ -8,7 +8,7 @@ const deadHosts = new Set<string>();
 
 export interface DesktopBridge {
   fetchMarket?: (url: string) => Promise<{ ok: boolean; status: number; body: string }>;
-  setProxy?: (url: string) => Promise<{ ok: boolean; error?: string }>;
+  setProxy?: (url: string) => Promise<{ ok: boolean; error?: string; route?: string }>;
   loadState?: () => string | null;
   saveState?: (json: string) => void;
   minimize?: () => void;
@@ -40,7 +40,7 @@ export async function marketGet(path: string): Promise<{ data: unknown; ms: numb
         deadHosts.delete(host);
         return { data: JSON.parse(res.body), ms: performance.now() - t0, host };
       }
-      const res = await fetch(url, { method: 'GET', redirect: 'error', credentials: 'omit' });
+      const res = await fetch(url, { method: 'GET', redirect: 'error', credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(8000) });
       if (!res.ok) throw new Error(String(res.status));
       hostIndex = HOSTS.indexOf(host);
       deadHosts.delete(host);

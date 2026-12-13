@@ -1,7 +1,7 @@
 import { ledgerStats } from '../engine/paper';
 import { useState } from 'react';
 import { bj, fmtSigned } from '../engine/format';
-import { pulseSymbols, pulseStatus, flatten, setDesk, setMode, strategies } from '../state/store';
+import { networkInfo, pulseSymbols, pulseStatus, flatten, setDesk, setMode, strategies } from '../state/store';
 import { PaperParams } from './PaperParams';
 import { useApp } from './ui';
 
@@ -85,6 +85,7 @@ export function TradeDesk() {
                 </div>
                 <div className="tablewrap">
                   {tab === 'pulse' ? <>
+                    <div data-network style={{ padding: '6px 12px 0', fontSize: 12, color: networkInfo().ok ? 'var(--mut)' : 'var(--warn)' }}>{networkInfo().summary}</div>
                     <p className="dim" style={{ padding: '6px 12px' }}>秒级盘口回归 · {strategies().some(s => s.id === 'book_revert') ? app.modes.book_revert === 'running' ? app.settings.pauseNew ? '全局暂停' : '模拟运行' : '观察中' : '已移除'} · 美股合约 24h 成交额前 10 · {pulseSymbols().length === 4 ? '等待实时排名' : '动态更新'}</p>
                     <table>
                       <thead><tr><th>合约</th><th>24h 成交额 U</th><th>报价距今</th><th>信号</th><th>状态</th></tr></thead>

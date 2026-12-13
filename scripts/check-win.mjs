@@ -70,7 +70,7 @@ try {
   }
   await page.evaluate(async () => {
     const quote = (E, price, B) => window.testBook.onmessage({ data: JSON.stringify({ data: {
-      e: 'bookTicker', s: 'BTCUSDT', b: price - 0.1, a: price + 0.1, B, A: 1, E,
+      e: 'depthUpdate', s: 'BTCUSDT', b: [[price - 0.1, B]], a: [[price + 0.1, 1]], E,
     } }) });
     for (let i = 0; i < 41; i++) {
       quote(Date.now(), 100000, 1);

@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { bj } from '../engine/format';
 import { desktop } from '../engine/market';
-import { setDesk, setView } from '../state/store';
+import { networkInfo, setDesk, setView } from '../state/store';
 import { LiveDesk } from './LiveDesk';
 import type { ViewId } from '../engine/types';
 import { useApp } from './ui';
@@ -29,6 +29,7 @@ const TITLES: Record<ViewId, string> = {
 export function Shell({ children }: { children: ReactNode }) {
   const app = useApp();
   const clock = bj(app.clock);
+  const net = networkInfo();
   const desk = desktop();
   const live = app.source === 'live';
   return (
@@ -42,14 +43,9 @@ export function Shell({ children }: { children: ReactNode }) {
         <div className="crumb">/ <b>{app.settings.desk === 'live' ? '实盘' : TITLES[app.view]}</b></div>
         <div className="spacer" />
         <div className="conn">
-          <span className={live || app.feed === 'push' ? 'dot' : 'dot wait'} />
-          {app.feed === 'push'
-            ? `币安 U 本位 · 行情推送 · 延迟 ${app.latencyMs ?? '—'} ms`
-            : live
-              ? `币安 U 本位 · 行情轮询 · 延迟 ${app.latencyMs ?? '—'} ms`
-              : app.source === 'snapshot'
-                ? '币安 U 本位 · 行情快照 · 公开接口不可达'
-                : '币安 U 本位 · 正在读取快照'}
+          <span className={net.ok ? 'dot' : 'dot wait'} />
+          <span title={net.summary}>{net.ok ? '盘口推送 · 报价距今 ' + net.age + ' ms' :
+            net.message + (live ? ' · 公开接口' : ' · 快照')}</span>
         </div>
         <div className="mode">
           <span className="dot" />

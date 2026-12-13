@@ -41,9 +41,9 @@ describe('public stream', () => {
     expect(allowedStreamUrl('https://fapi.binance.com/fapi/v1/order')).toBe(false);
   });
 
-  it('subscribes to book ticker and klines, not orders', () => {
+  it('subscribes to partial depth and klines, not orders', () => {
     const names = streamNames(['BTCUSDT']);
-    expect(names).toContain('btcusdt@bookTicker');
+    expect(names).toContain('btcusdt@depth5');
     expect(names).toContain('btcusdt@kline_15m');
     expect(names).toContain('btcusdt@kline_1m');
     expect(streamNames(['NVDAUSDT']).join(' ')).not.toContain('kline_1m');

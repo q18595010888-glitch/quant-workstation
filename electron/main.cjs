@@ -28,6 +28,7 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      backgroundThrottling: false,
     },
   });
   if (isDev) win.loadURL('http://127.0.0.1:5173');
@@ -64,9 +65,17 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('net:proxy', async (_e, proxy) => {
     try {
-      if (proxy && typeof proxy === 'string') await session.defaultSession.setProxy({ proxyRules: proxy });
-      else await session.defaultSession.setProxy({ mode: 'direct' });
-      return { ok: true };
+      if (offline) return { ok: true, route: '离线测试' };
+      if (typeof proxy !== 'string') throw Error('代理格式无效');
+      const ses = session.defaultSession;
+      if (proxy) {
+        const url = new URL(proxy);
+        if (!['http:', 'https:', 'socks5:'].includes(url.protocol) || url.username || url.password ||
+            url.search || url.hash || (url.pathname && url.pathname !== '/')) throw Error('请填写不带账号密码的代理地址');
+        await ses.setProxy({ mode: 'fixed_servers', proxyRules: url.protocol + '//' + url.host });
+      } else await ses.setProxy({ mode: 'system' });
+      const route = await ses.resolveProxy('wss://fstream.binance.com/public/stream');
+      return { ok: true, route: (proxy ? '手动' : '系统') + (route.startsWith('DIRECT') ? '直连或 VPN 隧道' : '代理') };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : '代理设置失败' };
     }
@@ -74,7 +83,7 @@ app.whenReady().then(() => {
   ipcMain.handle('net:fetch', async (_e, url) => {
     if (offline || !allowedMarketUrl(url)) return { ok: false, status: 0, body: 'blocked' };
     try {
-      const res = await net.fetch(url, { method: 'GET', redirect: 'error', credentials: 'omit' });
+      const res = await net.fetch(url, { method: 'GET', redirect: 'error', credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(8000) });
       const body = await res.text();
       return { ok: res.ok, status: res.status, body: body.slice(0, 6_000_000) };
     } catch (err) {

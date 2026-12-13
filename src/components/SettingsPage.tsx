@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { loadExample, resetAccount, setDesk, setSettingsSection, testConnection, updateSettings } from '../state/store';
+import { applyProxy, networkInfo, loadExample, resetAccount, setDesk, setSettingsSection, testConnection, updateSettings } from '../state/store';
 import { LiveDesk } from './LiveDesk';
 import { PaperParams } from './PaperParams';
 import { useApp } from './ui';
@@ -81,10 +81,12 @@ function Swatch({ title, on, bg, p, click }: { title: string; on: boolean; bg: s
 function ProxyRow() {
   const app = useApp();
   const [msg, setMsg] = useState('');
+  const [proxy, setProxy] = useState(app.settings.proxy);
   return (
     <>
       <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
-        <input className="field num mut" style={{ flex: 1 }} value={app.settings.proxy} placeholder="http://127.0.0.1:7890" onChange={(e) => updateSettings({ proxy: e.target.value })} />
+        <input className="field num mut" style={{ flex: 1 }} value={proxy} placeholder="留空跟随系统 VPN / 代理" onChange={(e) => setProxy(e.target.value)} />
+        <button className="btn pri" onClick={() => void applyProxy(proxy).then(setMsg)}>应用并重连</button>
         <button className="btn" onClick={() => void testConnection().then(setMsg)}>测试连接</button>
       </div>
       {msg ? <div className="dim" style={{ marginTop: 8, fontSize: 12 }}>{msg}</div> : null}
@@ -95,7 +97,8 @@ function ProxyCard() {
   return (
     <div className="card pad">
       <h3>网络代理</h3>
-      <p className="mut" style={{ marginTop: 8, lineHeight: 1.6 }}>桌面版把这个地址交给系统会话，只用于公开行情 GET。浏览器预览不会走这个代理。留空表示直接连接。</p>
+      <p className="mut" style={{ marginTop: 8, lineHeight: 1.6 }}>使用 VPN 时通常留空即可。需要手动代理时填写 HTTP、HTTPS 或 SOCKS5 地址，不要填写账号密码。应用后公开接口与行情推送一起切换。</p>
+      <p>{networkInfo().summary}</p>
       <ProxyRow />
     </div>
   );

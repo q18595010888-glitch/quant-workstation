@@ -1,3 +1,4 @@
+import { ExchangeClock, timeSample } from '../engine/feedHealth';
 import { PULSE, PULSE_SYMBOLS, topUs, Pulse, manualRun, validBook, executablePulse } from '../engine/pulse';
 import { assessStrategy, type BacktestResult, type CheckItem } from '../engine/backtest';
 import { logReturns, correlationLookup } from '../engine/correlation';
@@ -127,6 +128,84 @@ const lastTakeProfit = new Map<string, { side: 'long' | 'short'; t: number }>();
 
 const listeners = new Set<() => void>();
 let saveTimer = 0;
+
+const clock = new ExchangeClock();
+const exchangeNow = () => clock.now();
+let route = '检查线路';
+let routeReady = false;
+let syncing = false;
+let freshBookAt = 0;
+let latestEvent = 0;
+let reconnects = 0;
+let streamNote = '等待推送';
+let networkId = 0;
+
+function invalidateBooks() {
+  waiting.clear();
+  lastReceived.clear();
+  recentBook.clear();
+  pendingBooks.clear();
+  pendingKlines.clear();
+  pulses.clear();
+  freshBookAt = latestEvent = 0;
+}
+
+async function syncTime(count = 1) {
+  if (syncing || !routeReady) return;
+  syncing = true;
+  const id = networkId;
+  try {
+    for (let i = 0; i < count; i++) {
+      const start = Date.now();
+      const { data } = await marketGet('/fapi/v1/time');
+      if (id !== networkId) return;
+      const sample = timeSample(start, Date.now(), Number((data as {serverTime?: number}).serverTime));
+      if (!sample) continue;
+      const old = clock.sample?.offset ?? 0;
+      clock.record(sample);
+      if (Math.abs((clock.sample?.offset ?? 0) - old) > 500) {
+        invalidateBooks();
+        bootAt = exchangeNow();
+      }
+      if (sample.rtt <= 150) break;
+    }
+  } catch { /* Retain a recent calibration, otherwise show local time explicitly. */ }
+  finally { syncing = false; }
+}
+
+export function networkInfo() {
+  const now = exchangeNow();
+  const timing = clock.sample;
+  const age = latestEvent ? Math.round(now - latestEvent) : null;
+  const ok = age != null && age >= 0 && age < 3000 && freshBookAt > 0 && performance.now() - freshBookAt < 3000;
+  const message = ok ? '盘口正常' : freshBookAt ? '等待新报价' : streamNote;
+  const calibration = timing ? '校时 ' + (timing.offset > 0 ? '+' : '') + timing.offset + ' ms · 往返 ' + timing.rtt + ' ms' : '未校时 · 本机时间';
+  return { ok, age, message, summary: route + ' · ' + calibration + ' · ' + message + ' · 重连 ' + reconnects + ' 次' };
+}
+
+export async function applyProxy(value: string) {
+  const proxy = value.trim();
+  const bridge = desktop();
+  if (!bridge?.setProxy && proxy) return '浏览器预览使用系统网络';
+  const id = ++networkId;
+  const result = await bridge?.setProxy?.(proxy);
+  if (id !== networkId) return '线路已更新';
+  if (result && !result.ok) {
+    if (!routeReady) route = '代理设置失败，请检查地址';
+    return result.error || '代理设置失败';
+  }
+  route = result?.route ?? '浏览器网络';
+  routeReady = true;
+  marketStream?.stop();
+  marketStream = null;
+  invalidateBooks();
+  clock.sample = undefined;
+  streamNote = '正在连接';
+  patch({ feed: 'off', settings: { ...state.settings, proxy } }, proxy !== state.settings.proxy);
+  void syncTime(3);
+  ensureMarketStream();
+  return route + ' · 已重新连接行情通道';
+}
 
 const defaultModes = Object.fromEntries(STRATEGIES.map((s) => [s.id, s.defaultMode])) as Record<string, StrategyMode>;
 let deletedIds: string[] = [];
@@ -420,7 +499,6 @@ export function updateSettings(partial: Partial<Settings>) {
   const changed = settings.takerFeeBps !== state.settings.takerFeeBps ||
     settings.slippageBps !== state.settings.slippageBps;
   patch({ settings, ...(changed ? { lab: {} } : {}) }, true);
-  if (partial.proxy != null) void desktop()?.setProxy?.(settings.proxy);
 }
 
 export function setSettingsSection(settingsSection: string) {
@@ -553,10 +631,10 @@ export function pulseSymbols() {
   return [...PULSE_SYMBOLS, ...rankedUs];
 }
 function eligible(symbol: string) {
-  return PULSE_SYMBOLS.includes(symbol) || (Date.now() - rankedAt < 120_000 && rankedUs.includes(symbol));
+  return PULSE_SYMBOLS.includes(symbol) || (exchangeNow() - rankedAt < 120_000 && rankedUs.includes(symbol));
 }
 function updateRanking(next: string[]) {
-  rankedAt = Date.now();
+  rankedAt = exchangeNow();
   const changed = next.join() !== rankedUs.join();
   for (const old of rankedUs) if (!next.includes(old)) {
     waiting.delete(PULSE + '|' + old);
@@ -571,10 +649,10 @@ export function pulseStatus(symbol: string) {
   const p = pulses.get(symbol);
   const b = recentBook.get(symbol);
   const received = lastReceived.get(symbol);
-  const age = received ? Date.now() - received : null;
+  const age = received ? exchangeNow() - received : null;
   return { age, signals: p?.signals ?? 0, status: !eligible(symbol) ? '成交额排名过期' :
     age != null && (age >= 3000 || age < 0) ? '报价过期或时钟偏差' : !b ? '等待盘口' :
-    !validBook(b, Date.now()) ? '盘口过期或无效' :
+    !validBook(b, exchangeNow()) ? '盘口过期或无效' :
     state.account.positions.some(pos => pos.strategyId === PULSE && pos.symbol === symbol) ? '持仓中' :
     waiting.has(PULSE + '|' + symbol) ? '等待复核' : p?.status ?? '等待采样' };
 }
@@ -583,7 +661,7 @@ function scanPulse(symbol: string, book: MarketSnap) {
   if (!eligible(symbol) || deletedIds.includes(PULSE)) return;
   const p = pulses.get(symbol) ?? new Pulse();
   pulses.set(symbol, p);
-  const now = Date.now();
+  const now = exchangeNow();
   const draft = p.sample(symbol, book, now, costBps());
   if (!draft) return;
   const blocked = state.settings.pauseNew || state.modes[PULSE] !== 'running' ||
@@ -603,11 +681,11 @@ function matchSignals(symbol: string, book: MarketSnap) {
   for (const [key, pending] of waiting) {
     const { draft, after, until, reverse } = pending;
     const id = draft.strategyId!;
-    if (Date.now() >= until || state.settings.pauseNew || deletedIds.includes(id) || state.modes[id] !== 'running') {
+    if (exchangeNow() >= until || state.settings.pauseNew || deletedIds.includes(id) || state.modes[id] !== 'running') {
       waiting.delete(key);
       continue;
     }
-    if (draft.symbol !== symbol || book.now <= after || Date.now() - book.now >= 3000 ||
+    if (draft.symbol !== symbol || book.now <= after || exchangeNow() - book.now >= 3000 ||
         !(draft.side === 'long' ? book.askQty > 0 : book.bidQty > 0)) continue;
     waiting.delete(key);
     if (state.account.positions.some(p => p.symbol === symbol && (p.strategyId === id || p.side === draft.side))) continue;
@@ -619,9 +697,9 @@ function matchSignals(symbol: string, book: MarketSnap) {
 
 export function placeOrder(draft: DraftOrder, reverse = false) {
   const book = draft.strategyId || !state.depth || state.chartSymbol !== draft.symbol ? recentBook.get(draft.symbol) : undefined;
-  const snap = book && Date.now() - book.now < 3000
-    ? { ...book, now: Date.now() }
-    : snapFrom(lastPrice(draft.symbol), state.chartSymbol === draft.symbol ? state.depth : null);
+  const snap = book && exchangeNow() - book.now < 3000
+    ? { ...book, now: exchangeNow() }
+    : snapFrom(lastPrice(draft.symbol), state.chartSymbol === draft.symbol ? state.depth : null, exchangeNow());
   const effect = submitPaper(state.account, draft, {
     spec: specOf(draft.symbol),
     snap,
@@ -648,7 +726,7 @@ export function closeSymbol(symbol: string, reason = '手动平仓', positionId?
     {
       positionId,
       spec: specOf(symbol),
-      snap: snapFrom(lastPrice(symbol), state.chartSymbol === symbol ? state.depth : null),
+      snap: snapFrom(lastPrice(symbol), state.chartSymbol === symbol ? state.depth : null, exchangeNow()),
       pauseNew: state.settings.pauseNew,
       corr: buildCorr(),
       slippage: slippage(),
@@ -665,13 +743,13 @@ export function flatten(pause: boolean) {
   const effect = flattenAll(
     state.account,
     (symbol, side) => markPrice(symbol, side),
-    Date.now(),
+    exchangeNow(),
     slippage(),
     pause ? '停止并平掉模拟仓' : '全部平仓',
     paperLimits().takerFee,
   );
   effect.account = { ...effect.account, orders: effect.account.orders.map(o => o.status === 'open'
-    ? { ...o, status: 'canceled', updatedAt: Date.now(), reason: '全部平仓撤单' } : o) };
+    ? { ...o, status: 'canceled', updatedAt: exchangeNow(), reason: '全部平仓撤单' } : o) };
   if (pause) state = { ...state, settings: { ...state.settings, pauseNew: true } };
   pushEffects(effect.logs, effect.audit, effect.account, effect.message);
 }
@@ -681,7 +759,7 @@ export function resetAccount() {
   const account = freshAccount();
   state = { ...state, settings: { ...state.settings, paperCapital: 10_000 } };
   pushEffects(
-    [{ id: `log-reset-${Date.now()}`, t: Date.now(), tag: 'ORDER', text: '模拟账本已清空，回到 10,000 USDT' }],
+    [{ id: `log-reset-${exchangeNow()}`, t: exchangeNow(), tag: 'ORDER', text: '模拟账本已清空，回到 10,000 USDT' }],
     [],
     account,
     '已恢复空白模拟账本',
@@ -704,7 +782,7 @@ export function setDesk(desk: 'paper' | 'live') {
 export function loadExample() {
   const account = exampleAccount();
   pushEffects(
-    [{ id: `log-ex-${Date.now()}`, t: Date.now(), tag: 'ORDER', text: '已载入示例账本。这些持仓不是本机成交。' }],
+    [{ id: `log-ex-${exchangeNow()}`, t: exchangeNow(), tag: 'ORDER', text: '已载入示例账本。这些持仓不是本机成交。' }],
     [],
     account,
     '示例账本只供界面对照',
@@ -792,13 +870,13 @@ async function loadSnapshot() {
   };
 }
 
-function closedCandles(symbol: string, tf: Timeframe, now = Date.now()) {
+function closedCandles(symbol: string, tf: Timeframe, now = exchangeNow()) {
   return candlesOf(symbol, tf).filter((c) => c.t + TF_MS[tf] <= now);
 }
 
 // 保留 2027 年 1 月（UTC）供单次独立验证，常规研究只回放此前数据。
 function researchBars(symbol: string, tf: Timeframe) {
-  return closedCandles(symbol, tf, Math.min(Date.now(), Date.UTC(2027, 0, 1)));
+  return closedCandles(symbol, tf, Math.min(exchangeNow(), Date.UTC(2027, 0, 1)));
 }
 
 function barsOf(strat: Strategy): number {
@@ -837,7 +915,7 @@ function noteTakeProfit(account: PaperAccount) {
 
 function scan(trade: boolean, only?: { symbol: string; tf: Timeframe }) {
   const logs: LogLine[] = [];
-  const now = Date.now();
+  const now = exchangeNow();
   if (state.logs.length === 0) {
     logs.push({
       id: `scan-${now}`,
@@ -909,7 +987,7 @@ function scan(trade: boolean, only?: { symbol: string; tf: Timeframe }) {
         tag: 'SIGNAL',
         text: `${strat.name} · ${symbol} ${decision.entry.side === 'long' ? '开多' : '开空'}：${decision.entry.reasons[0]}`,
       });
-      waiting.set(key, { after: Date.now(), until: last.t + 2 * tf, reverse, draft: {
+      waiting.set(key, { after: exchangeNow(), until: last.t + 2 * tf, reverse, draft: {
         symbol,
         side: decision.entry.side,
         type: 'market',
@@ -936,21 +1014,21 @@ async function refreshTickers() {
   try {
     const { data, ms } = await marketGet('/fapi/v1/ticker/24hr');
     const rows = parseTickers(data);
-    if (catalogAt && Date.now() - catalogAt < 30 * 60_000 && rows.length) updateRanking(topUs(activeCatalog, rows));
+    if (catalogAt && exchangeNow() - catalogAt < 30 * 60_000 && rows.length) updateRanking(topUs(activeCatalog, rows));
     const known = new Set(state.catalog.map((s) => s.symbol));
     const tickers = { ...state.tickers };
     for (const row of rows) if (known.has(row.symbol)) tickers[row.symbol] = row;
     state = { ...state, tickers, latencyMs: Math.round(ms), source: 'live' };
     const quotes: Record<string, ReturnType<typeof snapFrom>> = {};
     const fresh = new Set(rows.filter(t => t.last > 0 && Number.isFinite(t.last)).map(t => t.symbol));
-    for (const pos of state.account.positions) if (fresh.has(pos.symbol)) quotes[pos.symbol] = snapFrom(tickers[pos.symbol].last, null);
-    for (const order of state.account.orders) if (order.status === 'open' && fresh.has(order.symbol)) quotes[order.symbol] = snapFrom(tickers[order.symbol].last, null);
+    for (const pos of state.account.positions) if (fresh.has(pos.symbol)) quotes[pos.symbol] = snapFrom(tickers[pos.symbol].last, null, exchangeNow());
+    for (const order of state.account.orders) if (order.status === 'open' && fresh.has(order.symbol)) quotes[order.symbol] = snapFrom(tickers[order.symbol].last, null, exchangeNow());
     if (Object.keys(quotes).length) {
       const effect = onQuotes(state.account, quotes, Object.fromEntries(state.catalog.map((s) => [s.symbol, s])), slippage(), state.settings.pauseNew, buildCorr(), { ...paperLimits(), equity: accountEquity() });
       if (effect.logs.length || effect.account !== state.account) pushEffects(effect.logs, effect.audit, effect.account);
     } else {
       const equity = accountEquity();
-      state = { ...state, account: markEquity(state.account, Date.now(), equity) };
+      state = { ...state, account: markEquity(state.account, exchangeNow(), equity) };
       emit(false);
     }
   } catch {
@@ -975,7 +1053,25 @@ export function loadChartCandles(symbol: string, tf: Timeframe) {
   void ensureKlines(symbol, tf);
 }
 
+const loading = new Set<string>();
+const queue: (() => void)[] = [];
+let activeLoads = 0;
 async function ensureKlines(symbol: string, tf: Timeframe) {
+  const key = symbol + '|' + tf;
+  if (loading.has(key)) return;
+  loading.add(key);
+  if (activeLoads >= 3) await new Promise<void>(resolve => queue.push(resolve));
+  else activeLoads++;
+  try { await fetchSeries(symbol, tf); }
+  finally {
+    loading.delete(key);
+    const next = queue.shift();
+    if (next) next();
+    else activeLoads--;
+  }
+}
+
+async function fetchSeries(symbol: string, tf: Timeframe) {
   try {
     const limit = tf === '1m' ? 1500 : tf === '15m' ? 500 : tf === '1d' ? 500 : 1000;
     const rows = await fetchKlines(symbol, tf, limit);
@@ -997,7 +1093,7 @@ async function refreshCatalog() {
   const leverage = Object.fromEntries(state.catalog.map((s) => [s.symbol, s.maxLeverage]));
   const catalog = parseExchangeInfo(data, leverage, M1_SYMBOLS);
   if (!catalog.length) return;
-  catalogAt = Date.now();
+  catalogAt = exchangeNow();
   const held = state.catalog.filter(s => state.account.positions.some(p => p.symbol === s.symbol) &&
     !catalog.some(c => c.symbol === s.symbol));
   state = { ...state, catalog: [...catalog, ...held] };
@@ -1011,11 +1107,11 @@ async function refreshLive() {
     await refreshTickers();
     const jobs: Promise<void>[] = [];
     const symbols = marketSymbols();
+    for (const symbol of symbols) if (needsMinute(symbol)) jobs.push(ensureKlines(symbol, '1m'));
     for (const symbol of symbols) {
       jobs.push(ensureKlines(symbol, '1h'));
       jobs.push(ensureKlines(symbol, '4h'));
       jobs.push(ensureKlines(symbol, '1d'));
-      if (needsMinute(symbol)) jobs.push(ensureKlines(symbol, '1m'));
       jobs.push(ensureKlines(symbol, '15m'));
     }
     await Promise.all(jobs);
@@ -1043,7 +1139,7 @@ async function loadFunding() {
         if (fundingBusy.has(symbol)) return;
         const start = prev.length && (fundingFrom.get(symbol) ?? Infinity) <= from ? Math.max(from, prev[prev.length - 1].t - 86_400_000) : from;
         fundingBusy.add(symbol);
-        const rows = await fetchFunding(symbol, start, Date.now()).finally(() => fundingBusy.delete(symbol));
+        const rows = await fetchFunding(symbol, start, exchangeNow()).finally(() => fundingBusy.delete(symbol));
         if (start === from && rows.length) fundingFrom.set(symbol, from);
         if (rows.length) {
           const points = new Map(prev.map(p => [p.t, p]));
@@ -1098,7 +1194,7 @@ function queueReview() {
 
 function beginReview() {
   if (reviewing) return;
-  const now = Date.now();
+  const now = exchangeNow();
   const waits = state.review.items.filter((item) => item.action === 'wait').map((item) => item.strategyId);
   const full = state.review.at == null || state.review.nextAt == null || now >= state.review.nextAt;
   const stamp = historyStamp();
@@ -1193,7 +1289,7 @@ function finishReview(
   for (const [id, mode] of Object.entries({ ...keepImported, ...importedModeMap() })) modes[id] = mode;
   const order = new Map(STRATEGIES.map((s, i) => [s.id, i]));
   const items = [...carried, ...produced].sort((a, b) => (order.get(a.strategyId) ?? 0) - (order.get(b.strategyId) ?? 0));
-  const now = Date.now();
+  const now = exchangeNow();
   const anyReal = items.some((item) => item.action === 'keep' || item.action === 'pause' || item.action === 'change');
   const nextAt = !full && state.review.nextAt && state.review.nextAt > now
     ? state.review.nextAt
@@ -1233,6 +1329,7 @@ function finishReview(
 
 export async function testConnection(): Promise<string> {
   try {
+    await syncTime(2);
     const { ms, host } = await marketGet('/fapi/v1/ping');
     state = { ...state, latencyMs: Math.round(ms), source: 'live' };
     emit(false);
@@ -1293,14 +1390,17 @@ function queueScan(symbol: string, tf: Timeframe) {
 
 function applyLiveBooks() {
   if (!pendingBooks.size && !pendingKlines.size) return;
-  const quotes = Object.fromEntries(pendingBooks);
+  const quotes = Object.fromEntries([...pendingBooks].filter(([, b]) => {
+    const age = exchangeNow() - b.now;
+    return age >= 0 && age < 3000;
+  }));
   pendingBooks.clear();
   const klines = [...pendingKlines.values()];
   const klineKeys = [...pendingKlines.keys()];
   pendingKlines.clear();
   let latency: number | null = state.latencyMs;
   for (const snap of Object.values(quotes)) {
-    if (snap.now) latency = Math.max(0, Date.now() - snap.now);
+    if (snap.now) latency = Math.max(0, exchangeNow() - snap.now);
   }
   const tickers = { ...state.tickers };
   for (const [symbol, snap] of Object.entries(quotes)) {
@@ -1315,7 +1415,7 @@ function applyLiveBooks() {
       quoteVolume: prev?.quoteVolume ?? 0,
     };
   }
-  state = { ...state, tickers, latencyMs: latency, feed: 'push', source: 'live' };
+  state = { ...state, tickers, latencyMs: latency, feed: networkInfo().ok ? 'push' : 'down', source: 'live' };
   if (Object.keys(quotes).length && (state.account.positions.length || state.account.orders.some((o) => o.status === 'open'))) {
     const specs = Object.fromEntries(state.catalog.map((s) => [s.symbol, s]));
     const effect = onQuotes(state.account, quotes, specs, slippage(), state.settings.pauseNew, buildCorr(), { ...paperLimits(), equity: accountEquity() });
@@ -1332,7 +1432,7 @@ function applyLiveBooks() {
       if (action === 'add' && pos.strategyId &&
           (deletedIds.includes(pos.strategyId) || state.modes[pos.strategyId] !== 'running')) continue;
       const muted = scaleMute.get(pos.id) ?? 0;
-      if (muted > Date.now()) continue;
+      if (muted > exchangeNow()) continue;
       const env = {
         positionId: pos.id,
         spec: specOf(symbol),
@@ -1348,7 +1448,7 @@ function applyLiveBooks() {
       account = scaled.account;
       logs.push(...scaled.logs);
       audit.push(...scaled.audit);
-      if (!scaled.ok) scaleMute.set(pos.id, Date.now() + 60_000);
+      if (!scaled.ok) scaleMute.set(pos.id, exchangeNow() + 60_000);
     }
     if (logs.length) pushEffects(logs, audit, account);
     else state = { ...state, account };
@@ -1367,19 +1467,23 @@ function applyLiveBooks() {
 
 function scheduleFlush() {
   if (flushFrame) return;
-  flushFrame = requestAnimationFrame(() => {
+  flushFrame = window.setTimeout(() => {
     flushFrame = 0;
     applyLiveBooks();
-  });
+  }, 100);
 }
 
 function ensureMarketStream() {
+  if (!routeReady) return;
   if (!marketStream) {
     marketStream = startPublicStream({
+      now: exchangeNow,
       onBook: (symbol, bid, ask, eventTime, bidQty, askQty) => {
         const snap = { last: (bid + ask) / 2, bid, ask, bidQty, askQty, now: eventTime };
         if (Number.isFinite(eventTime) && eventTime > (lastReceived.get(symbol) ?? 0)) lastReceived.set(symbol, eventTime);
-        if (eventTime <= (recentBook.get(symbol)?.now ?? 0) || !validBook(snap, Date.now())) return;
+        if (eventTime <= (recentBook.get(symbol)?.now ?? 0) || !validBook(snap, exchangeNow())) return;
+        latestEvent = Math.max(latestEvent, eventTime);
+        freshBookAt = performance.now();
         recentBook.set(symbol, snap);
         matchSignals(symbol, snap);
         scanPulse(symbol, snap);
@@ -1388,14 +1492,15 @@ function ensureMarketStream() {
       },
       onKline: (symbol, interval, candle, closed, eventTime) => {
         pendingKlines.set(`${symbol}|${interval}|${candle.t}`, { tf: interval, candle, closed });
-        if (closed && candle.v > 0 && eventTime <= Date.now() && Date.now() - eventTime < 3000 && !pendingBooks.has(symbol) && !state.account.positions.some(p => p.symbol === symbol && p.strategyId === PULSE)) pendingBooks.set(symbol, { last: candle.c, bid: candle.c, ask: candle.c, bidQty: 0, askQty: 0, now: eventTime });
+        if (closed && candle.v > 0 && eventTime <= exchangeNow() && exchangeNow() - eventTime < 3000 && !pendingBooks.has(symbol) && !state.account.positions.some(p => p.symbol === symbol && p.strategyId === PULSE)) pendingBooks.set(symbol, { last: candle.c, bid: candle.c, ask: candle.c, bidQty: 0, askQty: 0, now: eventTime });
         scheduleFlush();
       },
-      onStatus: (mode) => {
+      onStatus: (mode, reason) => {
         if (mode === 'down') {
-          waiting.clear();
-          recentBook.clear();
-          pulses.clear();
+          invalidateBooks();
+          reconnects++;
+          streamNote = (reason ?? '断流') + '，重连中';
+          if (reason === '行情积压') void syncTime(2);
         }
         state = { ...state, feed: mode === 'push' ? 'push' : 'down' };
         emit(false);
@@ -1413,7 +1518,7 @@ const fundingFrom = new Map<string, number>();
 export async function boot() {
   if (started) return;
   started = true;
-  bootAt = Date.now();
+  bootAt = exchangeNow();
   hydrate(localStorage.getItem('qw.v1'));
   const fromDisk = desktop()?.loadState?.();
   if (fromDisk) hydrate(fromDisk);
@@ -1427,17 +1532,20 @@ export async function boot() {
   state = { ...state, ready: true };
   emit(false);
   document.body.dataset.ready = '1';
-  void refreshLive();
-  void refreshDepth(state.chartSymbol);
-  ensureMarketStream();
+  await applyProxy(state.settings.proxy);
+  if (routeReady) {
+    void refreshLive();
+    void refreshDepth(state.chartSymbol);
+  }
+  window.setInterval(() => void syncTime(clock.sample ? 1 : 2), 30_000);
   window.setInterval(() => {
-    const now = Date.now();
+    const now = exchangeNow();
     for (const [k, pending] of waiting) if (now >= pending.until) waiting.delete(k);
     if (rankedUs.length && now - rankedAt >= 120_000) updateRanking([]);
-    if (state.view === 'trade' || state.view === 'lab' || now - state.clock >= 30_000) patch({ clock: now });
+    patch({ clock: now, feed: networkInfo().ok ? 'push' : 'down' });
   }, 1000);
   window.setInterval(() => {
-    if (state.feed !== 'push') void refreshTickers();
+    if (routeReady && state.feed !== 'push') void refreshTickers();
   }, 12_000);
   window.setInterval(() => {
     if (state.feed === 'push') void refreshTickers();
@@ -1446,6 +1554,7 @@ export async function boot() {
   window.setInterval(() => void loadFunding(), 5 * 60_000);
   window.setInterval(() => void refreshCatalog().then(refreshTickers).catch(() => {}), 10 * 60_000);
   window.setInterval(() => {
+    if (loading.size || networkInfo().ok) return;
     const symbols = new Set<string>([state.chartSymbol, ...marketSymbols()]);
     for (const symbol of symbols) {
       if (needsMinute(symbol)) void ensureKlines(symbol, '1m');

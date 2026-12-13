@@ -10,7 +10,7 @@
 
 ### 安装包
 
-运行 `QuantWorkstationPaper-0.3.0-Setup-x64.exe`，可在安装向导选择安装目录，优先推荐非系统固定盘。建议关闭旧版再安装，使用独立空目录或原模拟版目录。模拟账本仍在原用户数据目录。未签名，Windows 可能提示未知发布者。详见 [0.3.0 代码和验证记录](docs/0.3.0-paper.md)。
+运行 `QuantWorkstationPaper-0.3.1-Setup-x64.exe`，可在安装向导选择安装目录，优先推荐非系统固定盘。建议关闭旧版再安装，使用独立空目录或原模拟版目录。模拟账本仍在原用户数据目录。未签名，Windows 可能提示未知发布者。详见 [0.3.1 网络修复与验证记录](docs/0.3.1-feed.md)。
 
 使用 Node.js 24 和 NSIS 3 编译。运行 `npm ci`，将 makensis.exe 加入 PATH 或设置 MAKENSIS 到完整路径，执行 `npm run pack:win`。可将 ELECTRON_ZIP_DIR 指向存有官方 electron-v33.4.11-win32-x64.zip 的目录，构建脚本自动核验哈希。输出在 release 下。
 
@@ -36,6 +36,10 @@ npm run dev:desktop
 npm run build
 npm start
 ```
+
+## 连接行情
+
+使用系统 VPN 时，在设置的「网络与代理」中留空代理地址，点击「应用并重连」。网络测试检查公开接口。交易台的高频监控另行显示推送状态、校时修正量、校时请求往返时间和各合约报价年龄。盘口正常时，单一合约仍可能因长时间没有新报价而暂停采样。无需交易所密钥。
 
 ## 现在能用的
 

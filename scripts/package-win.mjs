@@ -37,4 +37,6 @@ function collect(dir) {
 }
 collect('');
 writeFileSync('release/uninstall.nsh', lines.join('\r\n'));
-execFileSync(process.env.MAKENSIS || 'makensis.exe', ['/V2', '/INPUTCHARSET', 'UTF8', 'build/installer.nsi'], { stdio: 'inherit' });
+if (!process.argv.includes('--app-only')) {
+  execFileSync(process.env.MAKENSIS || 'makensis.exe', ['/V2', '/INPUTCHARSET', 'UTF8', 'build/installer.nsi'], { stdio: 'inherit' });
+}

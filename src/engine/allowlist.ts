@@ -9,7 +9,7 @@ export function allowedMarketUrl(url: string): boolean {
   if (u.protocol !== 'https:') return false;
   if (u.username || u.password) return false;
   if (u.host !== 'fapi.binance.com' && u.host !== 'www.binance.com') return false;
-  const paths = ['/fapi/v1/ping', '/fapi/v1/exchangeInfo', '/fapi/v1/klines',
+  const paths = ['/fapi/v1/time', '/fapi/v1/ping', '/fapi/v1/exchangeInfo', '/fapi/v1/klines',
     '/fapi/v1/ticker/24hr', '/fapi/v1/depth', '/fapi/v1/fundingRate'];
   if (u.host === 'www.binance.com') paths.push('/bapi/futures/v1/friendly/future/common/brackets');
   if (!paths.includes(u.pathname)) return false;

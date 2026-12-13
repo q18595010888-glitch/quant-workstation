@@ -1,3 +1,4 @@
+import { bestLevels, feedProblem } from './feedHealth';
 import { M1_SYMBOLS } from './strategies';
 import type { Candle, Timeframe } from './types';
 
@@ -25,7 +26,7 @@ export function streamNames(symbols: string[]): string[] {
   for (const symbol of symbols) {
     const s = symbol.toLowerCase();
     if (!/^[a-z0-9]+$/.test(s)) continue;
-    names.push(`${s}@bookTicker`);
+    names.push(`${s}@depth5`);
     for (const tf of SLOW_INTERVALS) names.push(`${s}@kline_${tf}`);
     if (M1_STREAM.has(symbol)) names.push(`${s}@kline_1m`);
   }
@@ -35,7 +36,8 @@ export function streamNames(symbols: string[]): string[] {
 export interface StreamHandlers {
   onBook: (symbol: string, bid: number, ask: number, eventTime: number, bidQty: number, askQty: number) => void;
   onKline: (symbol: string, interval: Timeframe, candle: Candle, closed: boolean, eventTime: number) => void;
-  onStatus: (mode: 'push' | 'down') => void;
+  now: () => number;
+  onStatus: (mode: 'push' | 'down', reason?: string) => void;
 }
 
 export interface PublicStream {
@@ -59,6 +61,25 @@ function openFeed(handlers: StreamHandlers, url: string, book: boolean): PublicS
   let reconnectTimer = 0;
   let subscribed: string[] = [];
 
+  let receivedAt = 0;
+  let freshAt = 0;
+  function fail(socket: WebSocket, reason: string) {
+    if (stopped || socket !== ws) return;
+    ws = null;
+    socket.onmessage = socket.onclose = socket.onopen = null;
+    socket.close();
+    if (book) handlers.onStatus('down', reason);
+    scheduleReconnect();
+  }
+  const watchdog = window.setInterval(() => {
+    if (!ws || stopped) return;
+    const now = performance.now();
+    const reason = ws.readyState === WebSocket.OPEN
+      ? feedProblem(now, receivedAt, freshAt)
+      : now - receivedAt > 12_000 ? '连接超时' : '';
+    if (reason) fail(ws, reason);
+  }, 1000);
+
   const connect = () => {
     if (stopped) return;
     if (!allowedStreamUrl(url)) return;
@@ -70,13 +91,15 @@ function openFeed(handlers: StreamHandlers, url: string, book: boolean): PublicS
       return;
     }
     ws = socket;
+    receivedAt = freshAt = performance.now();
     socket.onopen = () => {
-      retry = 1000;
+      if (ws !== socket || stopped) return;
+      receivedAt = freshAt = performance.now();
       subscribed = [];
       sendSubscribe();
     };
     socket.onmessage = (ev) => {
-      const received = Date.now();
+      if (socket !== ws || stopped) return;
       let msg: Record<string, unknown>;
       try {
         msg = JSON.parse(String(ev.data)) as Record<string, unknown>;
@@ -84,14 +107,26 @@ function openFeed(handlers: StreamHandlers, url: string, book: boolean): PublicS
         return;
       }
       const data = (msg.data as Record<string, unknown> | undefined) || msg;
+      if (msg.code != null) return fail(socket, '订阅失败');
       const event = String(data.e || '');
-      const eventTime = Number(data.E ?? (book ? NaN : received));
-      if (book && event === 'bookTicker') {
-        const bid = Number(data.b);
-        const ask = Number(data.a);
+      const eventTime = Number(data.E);
+      if (!Number.isSafeInteger(eventTime) || data.st === 2) return;
+      const age = handlers.now() - eventTime;
+      if (book && event === 'depthUpdate') {
+        const top = bestLevels(data);
         const symbol = String(data.s || '');
-        if (symbol && bid > 0 && ask > 0) handlers.onBook(symbol, bid, ask, eventTime, Number(data.B) || 0, Number(data.A) || 0);
+        if (!top || !symbols.includes(symbol)) return;
+        receivedAt = performance.now();
+        if (age >= 0 && age < 3000) {
+          freshAt = receivedAt;
+          retry = 1000;
+        }
+        handlers.onBook(symbol, top.b, top.a, eventTime, top.B, top.A);
       } else if (!book && event === 'kline') {
+        receivedAt = performance.now();
+        if (age < 0 || age >= 3000) return;
+        freshAt = receivedAt;
+        retry = 1000;
         const k = data.k as Record<string, unknown> | undefined;
         if (!k) return;
         const interval = String(k.i || '') as Timeframe;
@@ -109,14 +144,8 @@ function openFeed(handlers: StreamHandlers, url: string, book: boolean): PublicS
         handlers.onKline(String(data.s || k.s || ''), interval, candle, Boolean(k.x), eventTime);
       }
     };
-    socket.onerror = () => {};
-    socket.onclose = () => {
-      if (ws === socket) ws = null;
-      if (!stopped) {
-        if (book) handlers.onStatus('down');
-        scheduleReconnect();
-      }
-    };
+    socket.onerror = () => fail(socket, '连接错误');
+    socket.onclose = () => fail(socket, '推送断开');
   };
 
   const scheduleReconnect = () => {
@@ -130,7 +159,7 @@ function openFeed(handlers: StreamHandlers, url: string, book: boolean): PublicS
 
   const sendSubscribe = () => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    const next = streamNames(symbols).filter(s => s.endsWith('@bookTicker') === book);
+    const next = streamNames(symbols).filter(s => s.endsWith('@depth5') === book);
     const add = next.filter((name) => !subscribed.includes(name));
     const drop = subscribed.filter((name) => !next.includes(name));
     if (drop.length) ws.send(JSON.stringify({ method: 'UNSUBSCRIBE', params: drop, id: 2 }));
@@ -143,6 +172,7 @@ function openFeed(handlers: StreamHandlers, url: string, book: boolean): PublicS
   return {
     stop: () => {
       stopped = true;
+      window.clearInterval(watchdog);
       window.clearTimeout(reconnectTimer);
       ws?.close();
       ws = null;
