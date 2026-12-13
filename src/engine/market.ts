@@ -48,6 +48,7 @@ export async function marketGet(path: string): Promise<{ data: unknown; ms: numb
       deadHosts.delete(host);
       return { data: await res.json(), ms: performance.now() - t0, host };
     } catch (err) {
+      if(err instanceof Error && ['451','403'].includes(err.message)) throw new Error('HTTP '+err.message);
       deadHosts.add(host);
       errors.push(`${host} ${err instanceof Error ? err.message : '失败'}`);
     }

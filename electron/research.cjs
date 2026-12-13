@@ -159,6 +159,7 @@ function research(win, offline, dev) {
       app.setLoginItemSettings({ openAtLogin: !!cmd.on });
       startup = app.getLoginItemSettings().openAtLogin;
     }
+    if (action === 'diagnose' && ready) send({ action });
     if (action === 'analyze' && ready && Number.isSafeInteger(cmd.end) && cmd.end >= 0 && cmd.end <= Date.now())
       send({ action, end: cmd.end });
     if (action === 'trial' && ready && [0, 1].includes(cmd.index))

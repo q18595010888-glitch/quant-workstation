@@ -169,7 +169,9 @@ async function syncTime(count = 1) {
       }
       if (sample.rtt <= 150) break;
     }
-  } catch { /* Retain a recent calibration, otherwise show local time explicitly. */ }
+  } catch(e) {
+    if(id===networkId && /HTTP (403|451)/.test(String(e))){clock.sample=undefined;waiting.clear();}
+  }
   finally { syncing = false; }
 }
 
@@ -200,6 +202,7 @@ export async function applyProxy(value: string) {
   marketStream = null;
   invalidateBooks();
   clock.sample = undefined;
+  if(catalogAt){catalogAt=0;void refreshCatalog().catch(()=>{});}
   streamNote = '正在连接';
   patch({ feed: 'off', settings: { ...state.settings, proxy } }, proxy !== state.settings.proxy);
   void syncTime(3);
@@ -703,7 +706,13 @@ function matchSignals(symbol: string, book: MarketSnap) {
   }
 }
 
+function entryReady(symbol:string){
+  const now=exchangeNow(),book=recentBook.get(symbol);
+  return !!clock.sample && !!catalogAt && now>=catalogAt && now-catalogAt<30*60_000 &&
+    activeCatalog.some(s=>s.symbol===symbol) && !!book && book.now<=now && now-book.now<3000;
+}
 export function placeOrder(draft: DraftOrder, reverse = false) {
+  if(!entryReady(draft.symbol)){toast('暂停模拟新仓，等待币安校时、合约信息与有效盘口');return;}
   const book = draft.strategyId || !state.depth || state.chartSymbol !== draft.symbol ? recentBook.get(draft.symbol) : undefined;
   const snap = book && exchangeNow() - book.now < 3000
     ? { ...book, now: exchangeNow() }
@@ -1032,7 +1041,7 @@ async function refreshTickers() {
     for (const pos of state.account.positions) if (fresh.has(pos.symbol)) quotes[pos.symbol] = snapFrom(tickers[pos.symbol].last, null, exchangeNow());
     for (const order of state.account.orders) if (order.status === 'open' && fresh.has(order.symbol)) quotes[order.symbol] = snapFrom(tickers[order.symbol].last, null, exchangeNow());
     if (Object.keys(quotes).length) {
-      const effect = onQuotes(state.account, quotes, Object.fromEntries(state.catalog.map((s) => [s.symbol, s])), slippage(), state.settings.pauseNew, buildCorr(), { ...paperLimits(), equity: accountEquity() });
+      const effect = onQuotes(state.account, quotes, Object.fromEntries(state.catalog.map((s) => [s.symbol, s])), slippage(), state.settings.pauseNew, buildCorr(), { ...paperLimits(), equity: accountEquity() },entryReady);
       if (effect.logs.length || effect.account !== state.account) pushEffects(effect.logs, effect.audit, effect.account);
     } else {
       const equity = accountEquity();
@@ -1097,10 +1106,15 @@ async function fetchSeries(symbol: string, tf: Timeframe) {
 }
 
 async function refreshCatalog() {
-  const { data } = await marketGet('/fapi/v1/exchangeInfo');
+  const id=networkId;
+  const { data } = await marketGet('/fapi/v1/exchangeInfo').catch(e=>{
+    if(id===networkId)catalogAt=0;
+    throw e;
+  });
+  if(id!==networkId)return;
   const leverage = Object.fromEntries(state.catalog.map((s) => [s.symbol, s.maxLeverage]));
   const catalog = parseExchangeInfo(data, leverage, M1_SYMBOLS);
-  if (!catalog.length) return;
+  if (!catalog.length){catalogAt=0;return;}
   catalogAt = exchangeNow();
   const held = state.catalog.filter(s => state.account.positions.some(p => p.symbol === s.symbol) &&
     !catalog.some(c => c.symbol === s.symbol));
@@ -1426,7 +1440,7 @@ function applyLiveBooks() {
   state = { ...state, tickers, latencyMs: latency, feed: networkInfo().ok ? 'push' : 'down', source: 'live' };
   if (Object.keys(quotes).length && (state.account.positions.length || state.account.orders.some((o) => o.status === 'open'))) {
     const specs = Object.fromEntries(state.catalog.map((s) => [s.symbol, s]));
-    const effect = onQuotes(state.account, quotes, specs, slippage(), state.settings.pauseNew, buildCorr(), { ...paperLimits(), equity: accountEquity() });
+    const effect = onQuotes(state.account, quotes, specs, slippage(), state.settings.pauseNew, buildCorr(), { ...paperLimits(), equity: accountEquity() },entryReady);
     let account = effect.account;
     const logs = [...effect.logs];
     const audit = [...effect.audit];
@@ -1437,6 +1451,7 @@ function applyLiveBooks() {
       const px = pos.side === 'long' ? snap.bid ?? snap.last : snap.ask ?? snap.last;
       const action = liveScaleAction(pos, px);
       if (!action || !pos.strategyId || manualRun(pos.strategyId)) continue;
+      if (action === 'add' && !entryReady(symbol))continue;
       if (action === 'add' && pos.strategyId &&
           (deletedIds.includes(pos.strategyId) || state.modes[pos.strategyId] !== 'running')) continue;
       const muted = scaleMute.get(pos.id) ?? 0;

@@ -12,12 +12,14 @@ import {
 } from './core';
 import { openArchive } from './archive';
 import { Pulse, PULSE_SYMBOLS, topUs } from '../engine/pulse';
-import { ExchangeClock, timeSample } from '../engine/feedHealth';
+import { probe, consensus, targets, entryGate, type Probe, type Health } from './sources';
+import { ExchangeClock } from '../engine/feedHealth';
 import { accrueFunding, type MarketSnap } from '../engine/paper';
 import { marketGet, parseExchangeInfo, parseTickers, fetchFunding } from '../engine/market';
 import type { SymbolSpec } from '../engine/types';
 
-import { Monitor, Replay, reserved, type Analysis } from './analysis';
+import { processHistory } from './parallel';
+import { Monitor, reserved, type Analysis } from './analysis';
 let monitor = new Monitor();
 let board: Analysis['board'],
   busy = false,
@@ -26,6 +28,62 @@ let board: Analysis['board'],
 const host = (window as any).labHost;
 const clock = new ExchangeClock();
 const started = Date.now();
+let generation = 0,
+  reference = '',
+  catalog = '等待合约信息',
+  syncing = false;
+let probes: Probe[] = targets.map(([name]) => ({ name, state: '等待检测' }));
+let anchor = 0;
+const traffic = new Map<string, { count: number; retry: number; last: number }>();
+function resetSignals() {
+  monitor = new Monitor();
+  pulses.clear();
+  marks.clear();
+  flows.clear();
+  quotes.clear();
+  for (const t of trials) t.pending.clear();
+}
+function checkClock() {
+  if (!clock.sample) return;
+  const wall = Date.now();
+  if (
+    wall < clock.sample.at ||
+    wall - clock.sample.at > 75000 ||
+    Math.abs(wall - performance.now() - anchor) > 250
+  ) {
+    clock.sample = undefined;
+    reference = '';
+    resetSignals();
+  }
+}
+function gate() {
+  return entryGate(
+    reference,
+    rankedAt,
+    Date.now(),
+    limits.pauseNew,
+    status['永续'] === '在线' &&
+      [...marks.values()].some((m) => clock.now() - m.now < 3000 && clock.now() >= m.now),
+  );
+}
+function health(): Health {
+  return {
+    probes,
+    reference,
+    catalog,
+    gate: fault || gate(),
+    links: Object.entries(status).map(([id, state]) => {
+      const t = traffic.get(id)!;
+      return {
+        id,
+        status: state,
+        count: t.count,
+        retry: t.retry,
+        age: t.last ? Math.round(performance.now() - t.last) : undefined,
+      };
+    }),
+  };
+}
 let limits: Limits = {
   pauseNew: true,
   takerFeeBps: 5,
@@ -88,7 +146,10 @@ function accept(q: Quote) {
   pulses.set(q.symbol, p);
   const { snap, signal } = sample(p, q, q.received, limits);
   marks.set(q.symbol, snap);
-  for (const trial of trials)
+  const eligible = !fault && !gate() && listed.includes(q.symbol);
+  for (const trial of trials) {
+    const flow = flows.get(q.symbol);
+    const last = flow?.rows.at(-1)?.event ?? 0;
     trial.step(
       specs.get(q.symbol)!,
       snap,
@@ -97,8 +158,10 @@ function accept(q: Quote) {
       flows.get(q.symbol),
       limits,
       marks,
-      !fault && listed.includes(q.symbol) && Date.now() - rankedAt < 120000,
+      eligible &&
+        (!trial.filtered || (status['成交'] === '在线' && last <= q.received && q.received - last < 3000)),
     );
+  }
 }
 function socket(id: string, url: string, subscribe: object | null, venue: number) {
   let ws: WebSocket | undefined,
@@ -106,6 +169,8 @@ function socket(id: string, url: string, subscribe: object | null, venue: number
     retry = 1000,
     timer = 0,
     last = 0;
+  const stats = traffic.get(id) ?? { count: 0, retry: 0, last: 0 };
+  traffic.set(id, stats);
   function connect() {
     if (closed || stopped || fault) return;
     status[id] = '连接中';
@@ -113,6 +178,7 @@ function socket(id: string, url: string, subscribe: object | null, venue: number
     ws = client;
     last = Date.now();
     client.onopen = () => {
+      if (closed || client !== ws || stopped || fault) return;
       if (subscribe) client.send(JSON.stringify(subscribe));
       status[id] = '等待数据';
     };
@@ -126,6 +192,7 @@ function socket(id: string, url: string, subscribe: object | null, venue: number
         return;
       }
       raw += new TextEncoder().encode(e.data).length;
+      checkClock();
       const now = clock.now();
       if (msg.event === 'error' || msg.type === 'error' || msg.success === false || msg.code < 0) {
         status[id] = '订阅失败';
@@ -145,19 +212,35 @@ function socket(id: string, url: string, subscribe: object | null, venue: number
       }
       last = Date.now();
       retry = 1000;
+      stats.count++;
+      stats.last = performance.now();
       status[id] = '在线';
     };
     client.onclose = () => {
       if (closed || stopped || fault || ws !== client) return;
+      stats.retry++;
       status[id] = '重连中';
+      if (venue === 0) {
+        pulses.clear();
+        marks.clear();
+        for (const t of trials) t.pending.clear();
+      }
+      if (venue === -1) {
+        flows.clear();
+        trials[1].pending.clear();
+      }
       timer = window.setTimeout(connect, retry);
       retry = Math.min(30000, retry * 2);
     };
   }
   const watch = window.setInterval(() => {
     if (!ws) return;
-    if (Date.now() - last > 20000) ws.close();
-    else if (ws.readyState === 1 && venue === 3) ws.send(JSON.stringify({ op: 'ping' }));
+    if (Date.now() - last > 20000) {
+      if (ws.readyState < 2) {
+        status[id] = '等待超时';
+        ws.close();
+      }
+    } else if (ws.readyState === 1 && venue === 3) ws.send(JSON.stringify({ op: 'ping' }));
     else if (ws.readyState === 1 && venue === 2) ws.send('ping');
   }, 10000);
   links.set(id, () => {
@@ -197,18 +280,44 @@ function external() {
   );
 }
 async function calibrate() {
-  for (let i = 0; i < 3; i++) {
-    const t = Date.now();
-    const { data } = await marketGet('/fapi/v1/time');
-    const value = timeSample(t, Date.now(), Number((data as any).serverTime));
-    if (value) clock.record(value);
-    if (value && value.rtt < 300) break;
+  if (syncing) return;
+  syncing = true;
+  const version = generation;
+  try {
+    const result = await Promise.all(targets.map((_, i) => probe(i)));
+    if (version !== generation || stopped) return;
+    probes = result;
+    const vote = consensus(probes, Date.now());
+    if (
+      reference !== (vote?.reference ?? '') ||
+      Math.abs((clock.sample?.offset ?? 0) - (vote?.sample.offset ?? 0)) > 250
+    )
+      resetSignals();
+    reference = vote?.reference ?? '';
+    clock.sample = vote?.sample;
+    anchor = Date.now() - performance.now();
+    if (!vote) for (const t of trials) t.pending.clear();
+  } finally {
+    if (version === generation) syncing = false;
   }
 }
 async function refresh() {
-  const catalog = parseExchangeInfo((await marketGet('/fapi/v1/exchangeInfo')).data, {});
-  const tickers = parseTickers((await marketGet('/fapi/v1/ticker/24hr')).data);
-  if (!catalog.length || !tickers.length || stopped || fault) return;
+  const version = generation;
+  try {
+    const contracts = parseExchangeInfo((await marketGet('/fapi/v1/exchangeInfo')).data, {});
+    const tickers = parseTickers((await marketGet('/fapi/v1/ticker/24hr')).data);
+    if (version !== generation || stopped || fault) return;
+    if (!contracts.length || !tickers.length) throw Error('合约或成交额为空');
+    catalog = '已更新';
+    updateUniverse(contracts, tickers);
+  } catch (e) {
+    if (version !== generation || stopped) return;
+    rankedAt = 0;
+    catalog = String(e).includes('451') ? 'HTTP 451' : String(e).includes('403') ? 'HTTP 403' : '合约或排名不可用';
+    for (const t of trials) t.pending.clear();
+  }
+}
+function updateUniverse(catalog: SymbolSpec[], tickers: ReturnType<typeof parseTickers>) {
   for (const spec of catalog) specs.set(spec.symbol, spec);
   listed = [...PULSE_SYMBOLS, ...topUs(catalog, tickers)].filter((s) => catalog.some((c) => c.symbol === s));
   rankedAt = Date.now();
@@ -270,23 +379,14 @@ async function analyze(end: number) {
   }
   busy = true;
   error = '';
-  const run = new Replay(limits.takerFeeBps, limits.slippageBps);
   try {
-    await db.scan(
-      start,
-      end,
-      (r) => run.add(r),
+    const output = await processHistory(
+      (visit) => db.scan(start, end, visit, () => stopped),
+      limits.takerFeeBps,
+      limits.slippageBps,
       () => stopped,
     );
-    board = {
-      start,
-      end,
-      rows: run.rows,
-      excluded: run.excluded,
-      fee: run.fee,
-      slip: run.slip,
-      results: run.results(),
-    };
+    board = { start, end, ...output };
   } catch (e) {
     error = '回放失败 ' + String(e);
   } finally {
@@ -294,6 +394,7 @@ async function analyze(end: number) {
   }
 }
 function report() {
+  checkClock();
   const now = clock.now();
   const { rows, bytes, first, last } = db.snapshot;
   host.send({
@@ -310,6 +411,7 @@ function report() {
     fault,
     funding,
     status,
+    health: health(),
     analysis: {
       ...monitor.summary(universe),
       rtt: clock.sample?.rtt,
@@ -342,7 +444,7 @@ host.hear(async (cmd: any) => {
     nextRun = Date.now() + 60000;
     void analyze(cmd.end || Date.now() + 1);
   }
-  if (cmd.action === 'trial' && !fault && trials[cmd.index]) trials[cmd.index].switch(cmd.on === true);
+  if (cmd.action === 'trial' && !fault && trials[cmd.index]) trials[cmd.index].switch(cmd.on === true && !gate());
   if (cmd.action === 'replay') {
     try {
       host.send({ replay: await db.replay(cmd.start, cmd.symbol), id: cmd.id });
@@ -351,8 +453,21 @@ host.hear(async (cmd: any) => {
     }
     return;
   }
+  if (cmd.action === 'diagnose' && !stopped && !fault && !syncing) {
+    await calibrate();
+    await refresh();
+  }
   if (cmd.action === 'reconnect' && !fault && !stopped) {
     halt();
+    generation++;
+    syncing = false;
+    clock.sample = undefined;
+    reference = '';
+    rankedAt = 0;
+    catalog = '重新检测中';
+    probes = targets.map(([name]) => ({ name, state: '等待检测' }));
+    void calibrate();
+    void refresh();
     monitor = new Monitor();
     flows.clear();
     marks.clear();

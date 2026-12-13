@@ -55,7 +55,7 @@ export function AnalysisPanel({
           </tbody>
         </table>
         <p>
-          币安校时往返 {num(a.rtt)} ms　时钟修正 {num(a.offset)} ms　每路最近 500 条 ·
+          校时组最大往返 {num(a.rtt)} ms　时钟修正 {num(a.offset)} ms　每路最近 500 条 ·
           校正接收时间减事件时间，包含推送和时钟误差。负值、缺时间戳或未校时不计入分位数。Coinbase 为 USD
           成交触发，仅观察。
         </p>
@@ -150,8 +150,9 @@ export function AnalysisPanel({
       ) : (
         <>
           <p>
-            {date(b.start)} 至 {date(b.end)}　永续记录 {num(b.rows)} 条　剔除 {num(b.excluded)} 条　每边吃单{' '}
-            {b.fee} bp、滑点 {b.slip} bp，含买卖价差，未计资金费和市场冲击。
+            {b.workers ? b.workers + ' 个回放线程' : '单线程回放'}　{date(b.start)} 至 {date(b.end)}　永续记录{' '}
+            {num(b.rows)} 条　剔除 {num(b.excluded)} 条　每边吃单 {b.fee} bp、滑点 {b.slip}{' '}
+            bp，含买卖价差，未计资金费和市场冲击。
           </p>
           <p>
             按平均扣费滑点后基点排序 · 仅开发样本。每个合约独立计算，回撤按等名义金额累计基点计算。0 / 500 ms

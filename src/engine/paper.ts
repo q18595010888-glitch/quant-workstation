@@ -712,11 +712,13 @@ export function onQuotes(
   pauseNew = false,
   corr: (a: string, b: string) => number | null = () => null,
   limits: Pick<PaperEnv, 'leverageMin' | 'leverageMax' | 'maxMargin' | 'takerFee' | 'hedgeMode' | 'equity'> = {},
+  entryReady: (symbol:string)=>boolean = ()=>true,
 ): PaperEffect {
   let next = account;
   const logs: LogLine[] = [];
   const audit: AuditRow[] = [];
   for (const order of account.orders.filter((o) => o.status === 'open')) {
+    if(!pauseNew && !entryReady(order.symbol))continue;
     const snap = quotes[order.symbol];
     const spec = specs[order.symbol];
     if (!snap || !spec) continue;

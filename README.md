@@ -1,5 +1,7 @@
 # 量化工作台
 
+[0.6.0 多来源运行、校时和并行回放](docs/0.6.0-sources.md)
+
 [0.5.0 延迟、领先性、深度和自动回放说明](docs/0.5.0-analysis.md)
 
 币安 U 本位的桌面看盘和模拟盘。新增[研究中心与交接说明](docs/0.4.0-research.md)，保留总览、行情、策略实验室、复盘、交易台、风控日志、设置。
@@ -12,7 +14,7 @@
 
 ### 安装包
 
-运行 `QuantWorkstationPaper-0.5.0-Setup-x64.exe`，可在安装向导选择安装目录，优先推荐非系统固定盘。建议关闭旧版再安装，使用独立空目录或原模拟版目录。模拟账本仍在原用户数据目录。未签名，Windows 可能提示未知发布者。详见 [0.3.1 网络修复与验证记录](docs/0.3.1-feed.md)。
+运行 `QuantWorkstationPaper-0.6.0-Setup-x64.exe`，可在安装向导选择安装目录，优先推荐非系统固定盘。建议关闭旧版再安装，使用独立空目录或原模拟版目录。模拟账本仍在原用户数据目录。未签名，Windows 可能提示未知发布者。详见 [0.3.1 网络修复与验证记录](docs/0.3.1-feed.md)。
 
 使用 Node.js 24 和 NSIS 3 编译。运行 `npm ci`，将 makensis.exe 加入 PATH 或设置 MAKENSIS 到完整路径，执行 `npm run pack:win`。可将 ELECTRON_ZIP_DIR 指向存有官方 electron-v33.4.11-win32-x64.zip 的目录，构建脚本自动核验哈希。输出在 release 下。
 

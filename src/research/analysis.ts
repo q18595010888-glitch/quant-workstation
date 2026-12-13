@@ -270,6 +270,7 @@ export type Analysis = ReturnType<Monitor['summary']> & {
   busy: boolean;
   error: string;
   board?: {
+    workers: number;
     start: number;
     end: number;
     rows: number;
