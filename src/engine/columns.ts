@@ -26,6 +26,7 @@ export const DEFAULT_POSITION_COLUMNS: PositionColumnId[] = [
   'strategy',
   'side',
   'leverage',
+  'qty',
   'entry',
   'mark',
   'stop',

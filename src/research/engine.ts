@@ -10,6 +10,7 @@ import {
   type Quote,
   type Row,
 } from './core';
+import { exportPackage } from './package';
 import { openArchive } from './archive';
 import { Pulse, PULSE_SYMBOLS, topUs } from '../engine/pulse';
 import { probe, consensus, targets, entryGate, type Probe, type Health } from './sources';
@@ -18,6 +19,9 @@ import { accrueFunding, type MarketSnap } from '../engine/paper';
 import { marketGet, parseExchangeInfo, parseTickers, fetchFunding } from '../engine/market';
 import type { SymbolSpec } from '../engine/types';
 
+import { Suite, type Command } from '../suite/suite';
+import { funding as settleAccount, pause } from '../suite/account';
+import { Grid, type Result } from '../suite/grid';
 import { processHistory } from './parallel';
 import { Monitor, reserved, type Analysis } from './analysis';
 let monitor = new Monitor();
@@ -36,6 +40,7 @@ let probes: Probe[] = targets.map(([name]) => ({ name, state: '等待检测' }))
 let anchor = 0;
 const traffic = new Map<string, { count: number; retry: number; last: number }>();
 function resetSignals() {
+  suite.invalidate();
   monitor = new Monitor();
   pulses.clear();
   marks.clear();
@@ -115,6 +120,37 @@ const db = await openArchive().catch((e) => {
   host.send({ error: '数据库无法打开 ' + String(e) });
   throw e;
 });
+const suite = new Suite(db.snapshot.suite);
+let grid: Result | undefined,
+  gridBusy = false,
+  gridAuto = false,
+  lastGrid = 0;
+async function researchGrid(end: number) {
+  if (gridBusy || stopped) return;
+  const start = end - 600000;
+  if (reserved(start) || reserved(end - 1)) {
+    suite.message = '保留期不运行研究';
+    grid = undefined;
+    return;
+  }
+  gridBusy = true;
+  try {
+    const run = new Grid(limits.takerFeeBps, limits.slippageBps);
+    await db.scan(
+      start,
+      end,
+      (r) => run.push(r),
+      () => stopped,
+    );
+    if (stopped) return;
+    grid = run.finish(start);
+    suite.archive.push({ kind: 'experiment', ...grid, fee: run.fee, slip: run.slip });
+  } catch {
+    suite.message = '参数实验读取失败';
+  } finally {
+    gridBusy = false;
+  }
+}
 const trials = [new Trial(false, db.snapshot.accounts[0]), new Trial(true, db.snapshot.accounts[1])];
 function buffer(row: Row) {
   if (queue.length < 100000 && !fault) queue.push(row);
@@ -133,6 +169,11 @@ function accept(q: Quote) {
   q.calibrated = !!clock.sample;
   monitor.add(q);
   quotes.set(id, q);
+  if (q.venue === 0) {
+    const spec = specs.get(q.symbol);
+    if (spec && listed.includes(q.symbol) && Date.now() - rankedAt < 120000) q.rules = spec;
+    if (!fault) suite.accept(q, spec, !!q.rules && !gate(), Math.max(0, q.received - q.event));
+  }
   buffer(q);
   if (
     q.venue !== 0 ||
@@ -204,7 +245,10 @@ function socket(id: string, url: string, subscribe: object | null, venue: number
         if (!t) return;
         const flow = flows.get(t.symbol) ?? new Flow();
         flows.set(t.symbol, flow);
-        if (flow.add(t)) buffer(t);
+        if (flow.add(t)) {
+          if (clock.sample && !fault) suite.accept(t, specs.get(t.symbol), !gate() && listed.includes(t.symbol));
+          buffer(t);
+        }
       } else {
         const q = parseQuote(venue, msg, now);
         if (!q) return;
@@ -227,6 +271,7 @@ function socket(id: string, url: string, subscribe: object | null, venue: number
       }
       if (venue === -1) {
         flows.clear();
+        for (const symbol of universe) suite.cancelFlow(symbol);
         trials[1].pending.clear();
       }
       timer = window.setTimeout(connect, retry);
@@ -321,42 +366,85 @@ function updateUniverse(catalog: SymbolSpec[], tickers: ReturnType<typeof parseT
   for (const spec of catalog) specs.set(spec.symbol, spec);
   listed = [...PULSE_SYMBOLS, ...topUs(catalog, tickers)].filter((s) => catalog.some((c) => c.symbol === s));
   rankedAt = Date.now();
-  const next = [...new Set([...listed, ...trials.flatMap((t) => t.account.positions.map((p) => p.symbol))])];
+  const next = [
+    ...new Set([
+      ...listed,
+      ...suite.state.accounts.flatMap((a) => a.positions.map((p) => p.symbol)),
+      ...trials.flatMap((t) => t.account.positions.map((p) => p.symbol)),
+    ]),
+  ];
   if ([...next].sort().join() !== [...universe].sort().join()) binance(next);
   universe = next;
 }
 async function settle() {
-  const tracked = trials.flatMap((t) => [...t.account.positions, ...t.account.trades]);
+  const tracked = [
+    ...trials.flatMap((t) => [...t.account.positions, ...t.account.trades]),
+    ...suite.state.accounts.flatMap((a) => [...a.positions, ...a.deals]),
+  ];
   let missing = false;
   for (const symbol of new Set(tracked.map((p) => p.symbol))) {
-    const from = Math.min(...tracked.filter((p) => p.symbol === symbol).map((p) => p.openedAt));
+    const from = Math.min(
+      ...tracked.filter((p) => p.symbol === symbol).map((p) => ('openedAt' in p ? p.openedAt : p.opened)),
+    );
     const rows = await fetchFunding(symbol, from, clock.now());
     if (stopped) return;
     missing ||= rows.some((r) => !r.markPrice);
+    for (const a of suite.state.accounts) settleAccount(a, symbol, rows);
     const events = rows.map((r) => ({ ...r, symbol }));
     for (const t of trials) t.account = accrueFunding(t.account, events, () => 0);
   }
+  suite.fundingStatus = tracked.length
+    ? missing
+      ? '缺结算价'
+      : '按已返回结算记录 · ' + new Date().toLocaleTimeString()
+    : '暂无持仓或成交';
   funding = missing ? '缺结算价' : '仅计已取记录';
 }
 function halt() {
+  for (const a of suite.state.accounts) pause(a, '采集暂停');
   for (const close of links.values()) close();
   for (const t of trials) t.switch(false);
 }
+let nextAudit = 0;
 async function flush() {
   if (writing || fault) return;
   writing = true;
   try {
     free = await host.disk();
-    if (free < 1024 ** 3 || db.snapshot.bytes >= 5 * 1024 ** 3) {
-      fault = '磁盘可用空间低于 1 GB 或压缩记录达到 5 GB，采集已暂停';
+    if (free < 1024 ** 3 || db.snapshot.bytes >= suite.state.cap * 1024 ** 3) {
+      fault = '磁盘可用空间低于 1 GB 或压缩记录达到设置上限，采集已暂停';
       return;
     }
     const batch = queue;
     queue = [];
+    suite.roll(clock.now());
+    if (Date.now() >= nextAudit) {
+      nextAudit = Date.now() + 60000;
+      const snap = suite.summary();
+      suite.archive.push({
+        kind: 'health',
+        at: Date.now(),
+        gate: gate(),
+        dropped,
+        market: snap.market,
+        links: health().links,
+        accounts: snap.accounts
+          .slice(0, 9)
+          .map((a) => [a.revision, a.balance, a.equity, a.used, a.positions.length]),
+      });
+    }
+    const archived = suite.archive.splice(0);
+    suite.state.archived += archived.length;
     await db.save(
       batch,
       trials.map((t) => t.account),
+      suite.state,
+      archived,
     );
+    if (gridAuto && Date.now() - lastGrid > 300000) {
+      lastGrid = Date.now();
+      void researchGrid(Date.now());
+    }
     persisted += batch.length;
     if (!stopped && db.snapshot.rows && Date.now() >= nextRun) {
       nextRun = Date.now() + 60000;
@@ -412,6 +500,7 @@ function report() {
     funding,
     status,
     health: health(),
+    suite: { ...suite.summary(), grid, gridBusy, gridAuto },
     analysis: {
       ...monitor.summary(universe),
       rtt: clock.sample?.rtt,
@@ -436,15 +525,55 @@ function report() {
   });
 }
 host.hear(async (cmd: any) => {
+  if (cmd.action === 'package') {
+    try {
+      await exportPackage(db, cmd, host.pack, suite.fundingStatus);
+    } catch (e) {
+      await host.pack({ id: cmd.id, error: String(e) }).catch(() => {});
+    }
+    return;
+  }
   if (cmd.settings) {
     limits = cmd.settings;
+    if (limits.pauseNew)
+      for (const a of suite.state.accounts) {
+        if (a.run) pause(a, '全局暂停');
+      }
     if (limits.pauseNew) for (const t of trials) t.pending.clear();
+  }
+  if (cmd.action === 'suite') {
+    if (cmd.op === 'grid') {
+      void researchGrid(cmd.end || Date.now());
+    } else if (cmd.op === 'auto') {
+      gridAuto = !!cmd.on;
+      if (gridAuto) lastGrid = 0;
+    } else if (!fault || cmd.op === 'cap') {
+      suite.message = ['start','save','reset'].includes(String(cmd.op))?'历史方案只读':suite.command(cmd as Command, gate());
+      if (
+        cmd.op === 'cap' &&
+        fault.startsWith('磁盘可用空间') &&
+        db.snapshot.bytes < suite.state.cap * 1024 ** 3 &&
+        (await host.disk()) >= 1024 ** 3
+      ) {
+        fault = '';
+        await flush();
+        if (!fault) suite.message = '容量设置已保存，请停止并重新启动采集';
+      }
+    }
+  }
+  if (cmd.action === 'logs') {
+    try {
+      host.send({ replay: await db.archive(cmd.after), id: cmd.id });
+    } catch {
+      host.send({ replay: [], error: '归档读取失败', id: cmd.id });
+    }
+    return;
   }
   if (cmd.action === 'analyze') {
     nextRun = Date.now() + 60000;
     void analyze(cmd.end || Date.now() + 1);
   }
-  if (cmd.action === 'trial' && !fault && trials[cmd.index]) trials[cmd.index].switch(cmd.on === true && !gate());
+  if (cmd.action === 'trial' && !fault && trials[cmd.index]) trials[cmd.index].switch(false);
   if (cmd.action === 'replay') {
     try {
       host.send({ replay: await db.replay(cmd.start, cmd.symbol), id: cmd.id });
@@ -459,6 +588,7 @@ host.hear(async (cmd: any) => {
   }
   if (cmd.action === 'reconnect' && !fault && !stopped) {
     halt();
+    suite.invalidate();
     generation++;
     syncing = false;
     clock.sample = undefined;
@@ -481,6 +611,7 @@ host.hear(async (cmd: any) => {
     halt();
     while (writing) await new Promise((r) => setTimeout(r, 20));
     await flush();
+    report();
     host.send({ done: true });
     return;
   }
@@ -497,7 +628,7 @@ if (!fault && !stopped) {
       try {
         await fn();
       } catch {
-        if (fn === settle) funding = '读取失败';
+        if (fn === settle) suite.fundingStatus = funding = '读取失败';
       }
       if (!stopped) setTimeout(run, ms);
     };

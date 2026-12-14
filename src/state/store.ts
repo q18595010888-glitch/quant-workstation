@@ -251,7 +251,7 @@ function liveStrategy(strat: Strategy): Strategy {
 function defaultSettings(): Settings {
   return {
     theme: 'dark',
-    upColor: 'red',
+    upColor: 'green',
     density: 'standard',
     proxy: '',
     pauseNew: false,
@@ -300,7 +300,7 @@ let state: AppState = {
 
 function readHash(): ViewId {
   const id = (location.hash || '').replace('#/', '') as ViewId;
-  const ok: ViewId[] = ['research', 'overview', 'chart', 'lab', 'review', 'trade', 'risk', 'settings'];
+  const ok: ViewId[] = ['suite','research', 'overview', 'chart', 'lab', 'review', 'trade', 'risk', 'settings'];
   return ok.includes(id) ? id : 'overview';
 }
 
@@ -675,7 +675,8 @@ function scanPulse(symbol: string, book: MarketSnap) {
   const now = exchangeNow();
   const draft = p.sample(symbol, book, now, costBps());
   if (!draft) return;
-  const blocked = state.settings.pauseNew || state.modes[PULSE] !== 'running' ||
+  const archived = true;
+  const blocked = archived || state.settings.pauseNew || state.modes[PULSE] !== 'running' ||
     state.account.positions.some(pos => pos.symbol === symbol && (pos.strategyId === PULSE || pos.side === draft.side));
   const text = '秒级盘口回归 · ' + symbol + (draft.side === 'long' ? ' 多 ' : ' 空 ') +
     (blocked ? '仅记录，未开仓' : '等待下一笔盘口') + ' · ' + draft.reasons?.[0];
@@ -712,6 +713,7 @@ function entryReady(symbol:string){
     activeCatalog.some(s=>s.symbol===symbol) && !!book && book.now<=now && now-book.now<3000;
 }
 export function placeOrder(draft: DraftOrder, reverse = false) {
+ if(draft.strategyId)return;
   if(!entryReady(draft.symbol)){toast('暂停模拟新仓，等待币安校时、合约信息与有效盘口');return;}
   const book = draft.strategyId || !state.depth || state.chartSymbol !== draft.symbol ? recentBook.get(draft.symbol) : undefined;
   const snap = book && exchangeNow() - book.now < 3000
@@ -945,7 +947,8 @@ function scan(trade: boolean, only?: { symbol: string; tf: Timeframe }) {
     if (strat.role === 'filter') continue;
     if (strat.id === PULSE || (only && strat.timeframe !== only.tf)) continue;
     const live = liveStrategy(strat);
-    const mode = state.modes[strat.id] ?? strat.defaultMode;
+    if(!state.account.positions.some(p=>p.strategyId===strat.id))continue;
+ const mode = state.modes[strat.id] ?? strat.defaultMode;
     const tf = TF_MS[strat.timeframe];
     for (const symbol of strat.symbols) {
       if (only && symbol !== only.symbol) continue;
@@ -1621,3 +1624,5 @@ export function strategies(): Strategy[] {
 }
 
 export { STARTING_WALLET };
+
+

@@ -1,0 +1,82 @@
+.study200 {
+  overflow: auto;
+  min-height: 0;
+  flex: 1;
+  font-variant-numeric: tabular-nums;
+}
+.study200 .strategy-switch {
+  flex-wrap: wrap;
+  height: auto;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 0;
+}
+.study200 table {
+  width: 100%;
+  white-space: nowrap;
+  border-collapse: collapse;
+}
+.study200 td,
+.study200 th {
+  text-align: right;
+  padding: 10px 8px;
+  border-bottom: 1px solid #7c98c426;
+}
+.study200 :is(td, th):first-child {
+  text-align: left;
+}
+.study200 tbody tr:hover {
+  background: #70a5ff0d;
+}
+.grid200,
+.forward200 {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+  margin: 16px 0;
+}
+.forward200 {
+  grid-template-columns: repeat(2, 1fr);
+}
+.study200 button.card,
+.study200 .block200 {
+  padding: 18px;
+  text-align: left;
+  overflow: auto;
+  height: auto;
+  color: inherit;
+}
+.study200 button.card {
+  display: grid;
+  gap: 10px;
+  cursor: pointer;
+  transition:
+    background 0.18s,
+    border-color 0.18s;
+}
+.study200 button.card[aria-pressed="true"] {
+  border-color: #e8b56d;
+  background: #d7a55710;
+}
+.study200 button.card strong {
+  font-size: 19px;
+}
+.study200 h3,
+.study200 p,
+.study200 details {
+  margin: 10px 0;
+  line-height: 1.65;
+}
+.study200 summary {
+  cursor: pointer;
+}
+.range200 input {
+  color: inherit;
+  background: transparent;
+  border: 1px solid #8496ad55;
+  padding: 6px;
+}
+.study200 button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

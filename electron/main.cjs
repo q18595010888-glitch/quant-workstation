@@ -9,6 +9,10 @@ if (offline) {
   app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND');
   app.commandLine.appendSwitch('no-proxy-server');
 }
+const profile=path.join(app.getPath('userData'),'versions',app.getVersion());
+fs.mkdirSync(profile,{recursive:true});
+app.setPath('userData',profile);
+app.setPath('sessionData',profile);
 if (!app.requestSingleInstanceLock()) app.quit();
 
 function statePath() {

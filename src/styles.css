@@ -344,3 +344,31 @@ textarea.noteedit {
 .levgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
 .levgrid div { padding: 10px; border-radius: 9px; background: var(--inset); border: 1px solid var(--line); text-align: center; }
 .api-box { margin-top: 12px; padding: 12px; border-radius: 10px; background: var(--inset); border: 1px solid var(--line); }
+.strategy-switch {display:flex;align-items:center;gap:6px;margin-bottom:8px;color:var(--muted)}
+.strategy-switch button {background:transparent;border:1px solid transparent;border-radius:6px;color:inherit;padding:5px 14px;cursor:pointer}
+.strategy-switch button[aria-pressed=true],.strategy-switch button:hover {color:var(--acc);border-color:currentColor}
+.strategy-switch small {margin-left:8px}
+.long72{overflow:auto;background:var(--panel);padding:16px;border-radius:12px;font-variant-numeric:tabular-nums}
+.long72 table{width:100%;border-collapse:collapse}
+.long72 td,.long72 th{text-align:right;padding:7px;border-bottom:1px solid var(--line)}
+.long72 td:first-child,.long72 th:first-child{text-align:left}
+.long72 tbody tr,.long72 summary{cursor:pointer}
+.long72 tbody tr:hover,.long72 .chosen{background:var(--raise)}
+.long72 td button{color:var(--acc);background:none;border:none;cursor:pointer}
+.long72 p,.long72 small{color:var(--t2);font-size:13px}
+.long72 details{padding:10px;border-top:1px solid var(--line)}
+.home72{overflow:auto;--acc:#e8b966}
+:root[data-theme=dark] .home72{--panel:#0c1322;--panel2:#121c31;--raise:#172338;--up:#ff5688;--down:#45e6ae}
+.home72>.pagehead+div,.events72{min-width:0}
+.home72>.panes150{min-height:430px!important}
+.events72{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;flex-shrink:0}
+.events72 .card{padding:10px 14px;font-size:12px;min-width:0}
+.events72 b{color:var(--acc);letter-spacing:1px}
+.events72 span{display:block;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--t2)}
+@media(prefers-reduced-motion:no-preference){
+.home72:not(.still) .fresh{animation:entry72 .65s ease-out}
+.home72:not(.still) canvas{animation:draw72 .6s ease-out}
+}
+@keyframes entry72{from{transform:translateY(-5px);color:var(--acc);opacity:.4}}
+@keyframes draw72{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0)}}
+

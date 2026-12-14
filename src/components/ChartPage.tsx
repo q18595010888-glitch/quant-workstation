@@ -263,7 +263,7 @@ export function ChartPage() {
                 </table>
               ) : null}
               {tab === 'sig' ? (
-                <div className="empty">策略信号记在交易台的实时日志里。这里只在新 K 线收盘、并且策略处于「运行」时才会开模拟仓，不会补历史信号。</div>
+                <div className="empty">长期模拟请前往策略中心，切换页面不会停止监测。</div>
               ) : null}
             </div>
           </div>

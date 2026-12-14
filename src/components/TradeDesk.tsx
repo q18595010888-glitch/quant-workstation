@@ -1,8 +1,8 @@
 import { ledgerStats } from '../engine/paper';
 import { useState } from 'react';
 import { bj, fmtSigned } from '../engine/format';
-import { networkInfo, pulseSymbols, pulseStatus, flatten, setDesk, setMode, strategies } from '../state/store';
-import { PaperParams } from './PaperParams';
+import { networkInfo, pulseSymbols, pulseStatus, flatten, setDesk, strategies } from '../state/store';
+
 import { useApp } from './ui';
 
 export function TradeDesk() {
@@ -20,7 +20,7 @@ export function TradeDesk() {
     <section className="screen">
       <div className="pagehead">
         <div>
-          <h2>交易台</h2>
+          <h2>手动模拟账本</h2>
           <p>双向持仓 · 全仓共享权益 · 未模拟强平 · 自动信号等待新盘口</p>
         </div>
         <div style={{ flex: 1 }} />
@@ -40,9 +40,9 @@ export function TradeDesk() {
           {confirm ? '确认全部平仓' : '全部平仓'}
         </button>
       </div>
-      <PaperParams />
+      
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 12 }}>
-            <Card label="运行中的策略" value={`${strategies().filter((s) => app.modes[s.id] === 'running').length} / ${strategies().length}`} sub={app.settings.pauseNew ? "全局暂停开仓" : "盘口 / 收盘触发"} />
+            <Card label="旧策略" value="已归档" sub="仅供查看" />
             <Card label="日志里的信号" value={String(signals)} sub={`审计里 ${blocked} 次拦截`} />
             <Card label="委托有结果的比例" value={orders.length ? `${rate.toFixed(1)}%` : '—'} sub="含成交、拒绝和取消" />
             <Card label="待核对订单" value="0" sub="模拟盘成交即确认，没有未知状态" />
@@ -56,7 +56,7 @@ export function TradeDesk() {
                     <thead><tr><th>策略</th><th>合约</th><th>状态</th><th>持仓</th><th>已实现</th></tr></thead>
                     <tbody>
                       {strategies().map((s) => {
-                        const mode = app.modes[s.id];
+                        
                         const held = app.account.positions.filter((p) => p.strategyId === s.id).length;
                         const pnl = app.account.trades.filter((t) => t.strategyId === s.id).reduce((sum, t) => sum + t.pnl, 0);
                         return (
@@ -64,9 +64,7 @@ export function TradeDesk() {
                             <td>{s.name}</td>
                             <td className="mut">{s.detail}</td>
                             <td>
-                              <button className="chip" data-mode={s.id} aria-pressed={mode === 'running'} title={s.abandoned ? '已淘汰，禁止开仓' : '切换观察与模拟运行'} disabled={s.abandoned || s.defaultMode === 'research'} onClick={() => setMode(s.id, mode === 'running' ? 'observe' : 'running')}>
-                                {s.abandoned ? '已淘汰' : mode === 'running' ? '● 运行' : mode === 'research' ? '研究中' : '观察 · 启动'}
-                              </button>
+                              <span>已归档</span>
                             </td>
                             <td>{held}</td>
                             <td className={pnl > 0 ? 'up' : pnl < 0 ? 'down' : 'dim'}>{app.account.trades.some((t) => t.strategyId === s.id) ? fmtSigned(pnl, 2) : '—'}</td>

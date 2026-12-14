@@ -9,6 +9,12 @@ const version = JSON.parse(readFileSync('node_modules/electron/package.json', 'u
 mkdirSync('release', { recursive: true });
 const stage = mkdtempSync(resolve('release', 'stage-'));
 for (const dir of ['dist', 'electron']) cpSync(dir, resolve(stage, dir), { recursive: true });
+const {buildSync}=await import('esbuild');
+buildSync({entryPoints:['electron/pack.cjs'],platform:'node',bundle:true,outfile:resolve(stage,'electron/pack.cjs')});
+for(const lib of ['yazl','yauzl','buffer-crc32','pend']){
+ const lic=readdirSync('node_modules/'+lib).find(x=>/^licen[cs]e/i.test(x))
+ if(lic)cpSync('node_modules/'+lib+'/'+lic,resolve(stage,'electron',lib+'-LICENSE.txt'))
+}
 writeFileSync(resolve(stage, 'package.json'), JSON.stringify({
   name: 'quant-workstation-paper', productName: 'QuantWorkstationPaper',
   version: manifest.version, main: manifest.main

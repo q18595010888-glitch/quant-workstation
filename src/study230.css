@@ -1,0 +1,44 @@
+.stats230 {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr 1.6fr 1fr;
+  gap: 10px;
+  margin: 12px 0;
+}
+.stats230 .card {
+  padding: 14px;
+  height: auto;
+}
+.stats230 strong {
+  display: block;
+  font-size: clamp(14px, 1.3vw, 22px);
+  margin-top: 7px;
+}
+.bar230 {
+  display: grid;
+  grid-template-columns: 175px 1fr 64px;
+  align-items: center;
+  gap: 15px;
+  padding: 7px 0;
+}
+.bar230 div {
+  position: relative;
+  background: #8099bf12;
+  height: 10px;
+}
+.bar230 i {
+  position: absolute;
+  height: 100%;
+  border-radius: 2px;
+}
+.research230 progress {
+  width: 35%;
+  accent-color: #69a9ff;
+}
+.research230 .block200 {
+  flex-shrink: 0;
+}
+@media (max-width: 1100px) {
+  .stats230 {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}

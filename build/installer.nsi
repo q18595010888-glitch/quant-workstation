@@ -2,8 +2,8 @@ Unicode true
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 !include "MUI2.nsh"
-Name "量化工作台 · 模拟版 0.6.0"
-OutFile "..\release\QuantWorkstationPaper-0.6.0-Setup-x64.exe"
+Name "量化工作台 · 模拟版 2.4.0"
+OutFile "..\release\QuantWorkstationPaper-2.4.0-Setup-x64.exe"
 !include "FileFunc.nsh"
 InstallDir "$PROFILE\QuantWorkstationPaper"
 Function .onInit
@@ -23,7 +23,7 @@ Function FirstDataDrive
   Push "Continue"
 FunctionEnd
 !insertmacro MUI_PAGE_WELCOME
-!define MUI_DIRECTORYPAGE_TEXT_TOP "请选择安装文件夹。建议选择空间充足的非系统盘独立目录。模拟账本沿用原有用户数据目录。"
+!define MUI_DIRECTORYPAGE_TEXT_TOP "请选择安装文件夹。建议选择空间充足的非系统盘独立目录。每个新版本使用独立的空账本。相同版本重装保留进度。"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -54,7 +54,7 @@ Section
   CreateShortcut "$SMPROGRAMS\量化工作台 模拟版.lnk" "$INSTDIR\QuantWorkstationPaper.exe"
   CreateShortcut "$DESKTOP\量化工作台 模拟版.lnk" "$INSTDIR\QuantWorkstationPaper.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\QuantWorkstationPaper" "DisplayName" "量化工作台 模拟版"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\QuantWorkstationPaper" "DisplayVersion" "0.6.0"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\QuantWorkstationPaper" "DisplayVersion" "2.4.0"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\QuantWorkstationPaper" "DisplayIcon" "$INSTDIR\QuantWorkstationPaper.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\QuantWorkstationPaper" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   done:

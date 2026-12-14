@@ -1,7 +1,9 @@
+import {watch} from './suite/watch240'
+import './desk200.css';import {ForwardDesk,monitor} from './components/Forward';
 import { Research } from './components/Research';
 import { useEffect } from 'react';
 import { ChartPage } from './components/ChartPage';
-import { Lab } from './components/Lab';
+import { Evidence } from './components/Evidence';
 import { Overview } from './components/Overview';
 import { Review } from './components/Review';
 import { RiskPage } from './components/RiskPage';
@@ -12,7 +14,7 @@ import { useApp } from './components/ui';
 import { boot } from './state/store';
 
 export function App() {
-  const app = useApp();
+  const app = useApp();useEffect(monitor,[]);useEffect(watch,[]);
   useEffect(() => {
     void boot();
   }, []);
@@ -38,8 +40,9 @@ export function App() {
   const page = {
     overview: <Overview />,
     research: <Research />,
+    suite:<ForwardDesk/>,
     chart: <ChartPage />,
-    lab: <Lab />,
+    lab: <Evidence />,
     review: <Review />,
     trade: <TradeDesk />,
     risk: <RiskPage />,

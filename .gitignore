@@ -6,3 +6,9 @@ build/*.exe
 .DS_Store
 .vite
 *.tsbuildinfo
+
+__pycache__/
+*.pyc
+.env*
+*.pem
+*.key

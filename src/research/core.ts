@@ -6,6 +6,8 @@ export const coins = ['BTCUSDT', 'ETHUSDT'];
 export const venues = ['币安永续', '币安现货', 'OKX 现货', 'Bybit 现货', 'Coinbase USD'];
 export type Quote = {
   calibrated?: boolean;
+  book?: [number, number, number, number][];
+  rules?: SymbolSpec;
   levels?: [number, number][]; // bid and ask notional per level, best first
   symbol: string;
   venue: number;
@@ -84,6 +86,12 @@ export function parseQuote(venue: number, msg: any, received: number): Quote | n
       lastAsk = ap;
     }
     quote.levels = levels;
+    quote.book = levels.map((_, i) => [
+      Number(d.b[i][0]),
+      Number(d.b[i][1]),
+      Number(d.a[i][0]),
+      Number(d.a[i][1]),
+    ]);
   }
   return quote;
 }

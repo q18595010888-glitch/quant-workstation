@@ -1,6 +1,6 @@
 {
   "name": "quant-workstation",
-  "version": "0.6.0",
+  "version": "2.4.0",
   "private": true,
   "description": "量化工作台：币安 U 本位模拟盘。不下实盘、不下测试网。",
   "main": "electron/main.cjs",
@@ -19,7 +19,8 @@
     "@fontsource/noto-sans-mono": "^5.2.5",
     "@fontsource/noto-sans-sc": "^5.2.6",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "simple-statistics": "7.8.8"
   },
   "devDependencies": {
     "@electron/packager": "^18.3.6",
@@ -32,6 +33,8 @@
     "typescript": "^5.7.3",
     "vite": "^6.2.0",
     "vitest": "^3.0.7",
-    "wait-on": "^8.0.2"
+    "wait-on": "^8.0.2",
+    "yauzl": "3.2.0",
+    "yazl": "3.3.1"
   }
 }

@@ -12,6 +12,7 @@ import { HealthPanel } from './HealthPanel';
 import type { Health } from '../research/sources';
 type Data = {
   health: Health;
+  suite:{cap:number};
   analysis: Analysis;
   now: number;
   first: number;
@@ -135,7 +136,7 @@ export function Research() {
         {[
           ['行情通道', info?.active ? online + ' / 6' : '未启动', d?.calibrated ? '多源已校时' : '等待校时'],
           ['累计记录', fmt(d?.rows, 0), '本次写入 ' + fmt(d?.persisted, 0)],
-          ['压缩行情', fmt((d?.bytes ?? 0) / 1048576) + ' MB', '容量保护 5 GB'],
+          ['压缩行情', fmt((d?.bytes ?? 0) / 1048576) + ' MB', (d?.suite?.cap??5)+' GB 容量保护'],
           ['磁盘可用', d ? fmt(d.free / 1073741824, 1) + ' GB' : '—', '低于 1 GB 暂停'],
         ].map(([k, v, m]) => (
           <div key={k} className="card pad">
@@ -162,7 +163,7 @@ export function Research() {
         <div className="tablewrap">
           {!d && tab !== 3 ? (
             <div className="empty">
-              {info?.active ? '正在打开本地数据库…' : '先选择数据目录，再启动采集。原交易台不受影响。'}
+              {info?.active ? '正在打开本地数据库…' : '先选择数据目录，再启动采集。手动账本不受影响。'}
             </div>
           ) : null}
           {d && tab === 7 && <HealthPanel value={d.health} refresh={() => command('diagnose')} />}
@@ -283,7 +284,7 @@ export function Research() {
           {d && tab === 2 && (
             <>
               <p>
-                两个独立模拟账户各以 10,000 USDT 起步。沿用交易台费率和杠杆设置。{d.paused ? '全局暂停开仓。' : ''}
+                两个独立模拟账户各以 10,000 USDT 起步。沿用手动账本费率和杠杆设置。{d.paused ? '全局暂停开仓。' : ''}
                 资金费 · {d.funding}。下表统计各自最近 400 笔平仓，回撤按已实现净盈亏计算。
               </p>
               <table>
@@ -320,14 +321,7 @@ export function Research() {
                         <td>{fmt(a?.funding)}</td>
                         <td>{fmt(a?.drawdown)}</td>
                         <td>
-                          <button
-                            className="chip"
-                            data-trial={i}
-                            disabled={!t.run && !!d.health.gate}
-                            onClick={() => command('trial', { index: i, on: !t.run })}
-                          >
-                            {t.run ? '暂停新仓' : '启动模拟'}
-                          </button>
+                          已归档
                         </td>
                       </tr>
                     );
@@ -336,7 +330,7 @@ export function Research() {
               </table>
               <p>
                 B 要求近 60 秒主动成交净额与信号同向。两组均等待下一笔盘口，达到止盈、止损或 30
-                秒后按新报价退出。独立于原交易台的全平操作。
+                秒后按新报价退出。独立于手动账本的全平操作。
               </p>
               {d.trials.map((t, i) => (
                 <p key={i}>
